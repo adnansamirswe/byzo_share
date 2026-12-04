@@ -91,7 +91,7 @@ export async function generateImageThumbnail(
 
   try {
     const bitmap = await createImageBitmap(file);
-    const maxDim = 96;
+    const maxDim = 72;
     const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
     const width = Math.max(1, Math.round(bitmap.width * scale));
     const height = Math.max(1, Math.round(bitmap.height * scale));
@@ -107,8 +107,8 @@ export async function generateImageThumbnail(
     ctx.drawImage(bitmap, 0, 0, width, height);
     bitmap.close();
 
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.68);
-    return dataUrl.length <= 42_000 ? dataUrl : undefined;
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.6);
+    return dataUrl.length <= 14_000 ? dataUrl : undefined;
   } catch {
     return undefined;
   }

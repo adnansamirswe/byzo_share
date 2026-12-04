@@ -53,6 +53,38 @@ const SignalPayloadSchema = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 
+const RelayPayloadSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("ecdh-pub"),
+      jwk: z.string().min(2).max(2048),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("enc-control"),
+      iv: z.string().min(8).max(64),
+      data: z.string().min(4).max(96_000),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("enc-chunk"),
+      transferId: z.string().min(1).max(64),
+      seq: z.number().int().min(0),
+      iv: z.string().min(8).max(64),
+      data: z.string().min(4).max(160_000),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("relay-ack"),
+      transferId: z.string().min(1).max(64),
+      seq: z.number().int().min(0),
+    })
+    .strict(),
+]);
+
 export const ClientMessageSchema = z.discriminatedUnion("type", [
   z
     .object({
@@ -98,6 +130,13 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
     .strict(),
   z
     .object({
+      type: z.literal("relay"),
+      to: PeerIdSchema,
+      payload: RelayPayloadSchema,
+    })
+    .strict(),
+  z
+    .object({
       type: z.literal("ping"),
     })
     .strict(),
@@ -105,6 +144,7 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
 
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 export type SignalPayload = z.infer<typeof SignalPayloadSchema>;
+export type RelayPayload = z.infer<typeof RelayPayloadSchema>;
 
 export interface PublicPeerInfo {
   id: string;
@@ -153,6 +193,11 @@ export type ServerMessage =
       type: "signal";
       from: string;
       payload: SignalPayload;
+    }
+  | {
+      type: "relay";
+      from: string;
+      payload: RelayPayload;
     }
   | {
       type: "pong";

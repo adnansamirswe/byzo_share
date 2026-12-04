@@ -15,6 +15,18 @@ export type SignalPayload =
   | { kind: "answer"; sdp: string }
   | { kind: "ice-candidate"; candidate: RTCIceCandidateInit };
 
+export type RelayPayload =
+  | { kind: "ecdh-pub"; jwk: string }
+  | { kind: "enc-control"; iv: string; data: string }
+  | {
+      kind: "enc-chunk";
+      transferId: string;
+      seq: number;
+      iv: string;
+      data: string;
+    }
+  | { kind: "relay-ack"; transferId: string; seq: number };
+
 export type SignalingConnectionState =
   | "connecting"
   | "online"
@@ -58,6 +70,11 @@ export type IncomingServerMessage =
       type: "signal";
       from: string;
       payload: SignalPayload;
+    }
+  | {
+      type: "relay";
+      from: string;
+      payload: RelayPayload;
     }
   | {
       type: "pong";

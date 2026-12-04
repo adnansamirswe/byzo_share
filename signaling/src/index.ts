@@ -17,10 +17,10 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? "")
   .map((item) => item.trim())
   .filter(Boolean);
 
-const MAX_PAYLOAD_BYTES = 128 * 1024;
+const MAX_PAYLOAD_BYTES = 256 * 1024;
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const RATE_WINDOW_MS = 10_000;
-const MAX_MESSAGES_PER_WINDOW = 240;
+const MAX_MESSAGES_PER_WINDOW = 6_000;
 const MAX_CONNECTIONS_PER_IP = 40;
 
 interface ClientSession {
@@ -511,6 +511,26 @@ wss.on("connection", (ws: WebSocket, _req: http.IncomingMessage, ipHash: string)
 
       sendJson(target.ws, {
         type: "signal",
+        from: session.id,
+        payload: msg.payload,
+      });
+      return;
+    }
+
+    if (msg.type === "relay") {
+      const target = clients.get(msg.to);
+      if (!target || !target.initialized || !sharesRoom(session, target)) {
+        sendJson(ws, {
+          type: "error",
+          code: "PEER_UNAVAILABLE",
+          message: "Target device is not reachable in your current room.",
+        });
+        return;
+      }
+
+      // Stateless pass-through of end-to-end encrypted packets; zero server storage
+      sendJson(target.ws, {
+        type: "relay",
         from: session.id,
         payload: msg.payload,
       });

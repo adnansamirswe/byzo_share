@@ -2,6 +2,7 @@ import type { DeviceIdentity } from "@/lib/device-identity";
 import type {
   IncomingServerMessage,
   PeerInfo,
+  RelayPayload,
   SignalPayload,
   SignalingConnectionState,
 } from "./types";
@@ -15,6 +16,7 @@ export interface SignalingClientHandlers {
   onRoomJoined: (roomCode: string, peers: PeerInfo[]) => void;
   onRoomLeft: (peers: PeerInfo[]) => void;
   onSignal: (fromPeerId: string, payload: SignalPayload) => void;
+  onRelay: (fromPeerId: string, payload: RelayPayload) => void;
   onError: (code: string, message: string) => void;
 }
 
@@ -132,6 +134,10 @@ export class SignalingClient {
     this.send({ type: "signal", to, payload });
   }
 
+  sendRelay(to: string, payload: RelayPayload): void {
+    this.send({ type: "relay", to, payload });
+  }
+
   private setupVisibilityRecovery(): void {
     if (this.visibilityListener || typeof document === "undefined") return;
     this.visibilityListener = () => {
@@ -228,6 +234,9 @@ export class SignalingClient {
           break;
         case "signal":
           this.handlers.onSignal(parsed.from, parsed.payload);
+          break;
+        case "relay":
+          this.handlers.onRelay(parsed.from, parsed.payload);
           break;
         case "error":
           this.handlers.onError(parsed.code, parsed.message);

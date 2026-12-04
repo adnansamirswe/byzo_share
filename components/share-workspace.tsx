@@ -5,7 +5,11 @@ import { QrCode, LogOut, Send, ShieldCheck, Lock } from "lucide-react";
 import { toast } from "sonner";
 import { loadOrCreateIdentity } from "@/lib/device-identity";
 import { SignalingClient } from "@/lib/signaling-client";
-import type { PeerInfo, SignalPayload } from "@/lib/signaling-client/types";
+import type {
+  PeerInfo,
+  RelayPayload,
+  SignalPayload,
+} from "@/lib/signaling-client/types";
 import type { WebRtcManager } from "@/lib/webrtc/manager";
 import { prepareSaveTargetsOnUserGesture } from "@/lib/webrtc/disk-writer";
 import { useShareStore } from "@/store/use-share-store";
@@ -53,7 +57,10 @@ export function ShareWorkspace() {
   const webrtcRef = React.useRef<WebRtcManager | null>(null);
   const webrtcPromiseRef = React.useRef<Promise<WebRtcManager> | null>(null);
   const pendingSignalQueueRef = React.useRef<
-    Array<{ from: string; payload: SignalPayload }>
+    Array<
+      | { kind: "signal"; from: string; payload: SignalPayload }
+      | { kind: "relay"; from: string; payload: RelayPayload }
+    >
   >([]);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const pendingFileTargetRef = React.useRef<PeerInfo | null>(null);
@@ -85,6 +92,9 @@ export function ShareWorkspace() {
             },
             sendSignal: (to, payload) => {
               signalingRef.current?.sendSignal(to, payload);
+            },
+            sendRelay: (to, payload) => {
+              signalingRef.current?.sendRelay(to, payload);
             },
             onConnectionPathChange: (peerId, path) => {
               useShareStore.getState().setPeerPath(peerId, path);
@@ -131,7 +141,11 @@ export function ShareWorkspace() {
             pendingSignalQueueRef.current.length,
           );
           for (const item of queued) {
-            void manager.handleSignal(item.from, item.payload);
+            if (item.kind === "signal") {
+              void manager.handleSignal(item.from, item.payload);
+            } else {
+              void manager.handleRelay(item.from, item.payload);
+            }
           }
           return manager;
         },
@@ -163,6 +177,7 @@ export function ShareWorkspace() {
           }
         },
         onPeerJoined: (peer) => {
+          webrtcRef.current?.removePeer(peer.id);
           useShareStore.getState().upsertPeer(peer);
         },
         onPeerUpdated: (peer) => {
@@ -189,7 +204,23 @@ export function ShareWorkspace() {
           if (webrtcRef.current) {
             void webrtcRef.current.handleSignal(fromPeerId, payload);
           } else {
-            pendingSignalQueueRef.current.push({ from: fromPeerId, payload });
+            pendingSignalQueueRef.current.push({
+              kind: "signal",
+              from: fromPeerId,
+              payload,
+            });
+            void getWebRtcManager();
+          }
+        },
+        onRelay: (fromPeerId: string, payload: RelayPayload) => {
+          if (webrtcRef.current) {
+            void webrtcRef.current.handleRelay(fromPeerId, payload);
+          } else {
+            pendingSignalQueueRef.current.push({
+              kind: "relay",
+              from: fromPeerId,
+              payload,
+            });
             void getWebRtcManager();
           }
         },

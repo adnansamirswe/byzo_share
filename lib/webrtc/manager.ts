@@ -1,4 +1,4 @@
-import type { SignalPayload } from "@/lib/signaling-client/types";
+import type { RelayPayload, SignalPayload } from "@/lib/signaling-client/types";
 import type {
   ConnectionPath,
   IncomingTransferRequest,
@@ -7,7 +7,6 @@ import type {
 } from "@/store/use-share-store";
 import {
   getRtcConfiguration,
-  hasTurnConfigured,
   inspectConnectionPath,
 } from "./ice-config";
 import {
@@ -24,6 +23,18 @@ import {
   type PreparedSaveTargets,
 } from "./disk-writer";
 import { transferWakeLock } from "./wake-lock";
+import {
+  decryptBuffer,
+  decryptText,
+  deriveSharedAesKey,
+  encryptBuffer,
+  encryptText,
+  generateEcdhKeyPair,
+} from "./e2e-relay";
+
+const WEBRTC_DIRECT_TIMEOUT_MS = 5_500;
+const RELAY_HANDSHAKE_TIMEOUT_MS = 10_000;
+const RELAY_WINDOW_SIZE = 8;
 
 export interface WebRtcManagerCallbacks {
   getSelfPeerId: () => string | null;
@@ -31,6 +42,7 @@ export interface WebRtcManagerCallbacks {
   getPeerColor: (peerId: string) => string;
   resolveLivePeerId: (peerId: string, fallbackPeerName: string) => string | null;
   sendSignal: (toPeerId: string, payload: SignalPayload) => void;
+  sendRelay: (toPeerId: string, payload: RelayPayload) => void;
   onConnectionPathChange: (peerId: string, path: ConnectionPath) => void;
   onTransferUpsert: (session: TransferSession) => void;
   onTransferUpdate: (id: string, patch: Partial<TransferSession>) => void;
@@ -52,6 +64,25 @@ interface PeerConnectionEntry {
     reject: (err: Error) => void;
   }>;
   connectionPath: ConnectionPath;
+}
+
+interface RelayPeerSession {
+  peerId: string;
+  keyPairPromise: Promise<{ keyPair: CryptoKeyPair; publicJwkJson: string }> | null;
+  sentPub: boolean;
+  aesKey: CryptoKey | null;
+  readyWaiters: Array<{
+    resolve: (key: CryptoKey) => void;
+    reject: (err: Error) => void;
+  }>;
+  relayChain: Promise<void>;
+  ackWaiters: Map<string, { ackedSeq: number; notify: () => void }>;
+}
+
+interface ActiveTransport {
+  mode: "webrtc" | "relay";
+  dc?: RTCDataChannel;
+  aesKey?: CryptoKey;
 }
 
 interface OutgoingTransferJob {
@@ -92,6 +123,7 @@ function makeId(): string {
 export class WebRtcManager {
   private callbacks: WebRtcManagerCallbacks;
   private peers = new Map<string, PeerConnectionEntry>();
+  private relays = new Map<string, RelayPeerSession>();
   private outgoingJobs = new Map<string, OutgoingTransferJob>();
   private pendingIncomingOffers = new Map<string, IncomingTransferRequest>();
   private activeIncomingJobs = new Map<string, IncomingTransferJob>();
@@ -108,6 +140,26 @@ export class WebRtcManager {
         // Keep queue alive for subsequent signals
       });
     return entry.signalChain;
+  }
+
+  handleRelay(fromPeerId: string, payload: RelayPayload): Promise<void> {
+    if (payload.kind === "relay-ack") {
+      const relay = this.relays.get(fromPeerId);
+      const tracker = relay?.ackWaiters.get(payload.transferId);
+      if (tracker && payload.seq > tracker.ackedSeq) {
+        tracker.ackedSeq = payload.seq;
+        tracker.notify();
+      }
+      return Promise.resolve();
+    }
+
+    const relay = this.getOrCreateRelay(fromPeerId);
+    relay.relayChain = relay.relayChain
+      .then(() => this.processRelay(relay, fromPeerId, payload))
+      .catch(() => {
+        // Keep relay queue alive
+      });
+    return relay.relayChain;
   }
 
   private async processSignal(
@@ -160,7 +212,66 @@ export class WebRtcManager {
         }
       }
     } catch {
-      // Recoverable negotiation error; next action will renegotiate
+      // Recoverable negotiation error; relay fallback covers blocked NAT
+    }
+  }
+
+  private async processRelay(
+    relay: RelayPeerSession,
+    fromPeerId: string,
+    payload: RelayPayload,
+  ): Promise<void> {
+    if (payload.kind === "ecdh-pub") {
+      if (!relay.keyPairPromise) {
+        relay.keyPairPromise = generateEcdhKeyPair();
+      }
+      const { keyPair, publicJwkJson } = await relay.keyPairPromise;
+      if (!relay.sentPub) {
+        relay.sentPub = true;
+        this.callbacks.sendRelay(fromPeerId, {
+          kind: "ecdh-pub",
+          jwk: publicJwkJson,
+        });
+      }
+
+      const aesKey = await deriveSharedAesKey(keyPair.privateKey, payload.jwk);
+      relay.aesKey = aesKey;
+      this.callbacks.onConnectionPathChange(fromPeerId, "relayed");
+
+      const waiters = relay.readyWaiters.splice(0, relay.readyWaiters.length);
+      for (const waiter of waiters) {
+        waiter.resolve(aesKey);
+      }
+      return;
+    }
+
+    if (!relay.aesKey) return;
+
+    if (payload.kind === "enc-control") {
+      const plaintext = await decryptText(
+        relay.aesKey,
+        payload.iv,
+        payload.data,
+      );
+      this.handleControlMessage(fromPeerId, plaintext);
+      return;
+    }
+
+    if (payload.kind === "enc-chunk") {
+      const plainBuffer = await decryptBuffer(
+        relay.aesKey,
+        payload.iv,
+        payload.data,
+      );
+      this.handleBinaryChunk(fromPeerId, plainBuffer);
+      // Send ACK every 2 chunks (and seq 0) for fast sliding-window flow control
+      if (payload.seq === 0 || payload.seq % 2 === 1) {
+        this.callbacks.sendRelay(fromPeerId, {
+          kind: "relay-ack",
+          transferId: payload.transferId,
+          seq: payload.seq,
+        });
+      }
     }
   }
 
@@ -193,7 +304,7 @@ export class WebRtcManager {
     };
     this.outgoingJobs.set(transferId, job);
 
-    const existingPath = this.peers.get(peerId)?.connectionPath ?? "unknown";
+    const existingPath = this.getKnownPath(peerId);
 
     this.callbacks.onTransferUpsert({
       id: transferId,
@@ -212,11 +323,13 @@ export class WebRtcManager {
     });
 
     try {
-      const dc = await this.ensureDataChannel(peerId);
-      const path = this.peers.get(peerId)?.connectionPath ?? "unknown";
-      this.callbacks.onTransferUpdate(transferId, { connectionPath: path });
+      const transport = await this.ensureTransport(peerId);
+      this.callbacks.onTransferUpdate(transferId, {
+        connectionPath:
+          transport.mode === "relay" ? "relayed" : this.getKnownPath(peerId),
+      });
 
-      this.sendControl(dc, {
+      await this.sendControlViaTransport(peerId, transport, {
         type: "transfer-offer",
         transferId,
         files: fileItems,
@@ -288,7 +401,6 @@ export class WebRtcManager {
     };
     this.activeIncomingJobs.set(transferId, job);
 
-    const path = this.peers.get(req.peerId)?.connectionPath ?? "unknown";
     this.callbacks.onTransferUpsert({
       id: transferId,
       peerId: req.peerId,
@@ -302,14 +414,17 @@ export class WebRtcManager {
       etaSeconds: 0,
       status: "transferring",
       startedAt: now,
-      connectionPath: path,
+      connectionPath: this.getKnownPath(req.peerId),
     });
 
     await transferWakeLock.acquire();
 
     try {
-      const dc = await this.ensureDataChannel(req.peerId);
-      this.sendControl(dc, { type: "transfer-accept", transferId });
+      const transport = await this.ensureTransport(req.peerId);
+      await this.sendControlViaTransport(req.peerId, transport, {
+        type: "transfer-accept",
+        transferId,
+      });
     } catch {
       await transferWakeLock.release();
       this.activeIncomingJobs.delete(transferId);
@@ -326,20 +441,20 @@ export class WebRtcManager {
     this.pendingIncomingOffers.delete(transferId);
     this.callbacks.onIncomingRequest(null);
 
-    const entry = this.peers.get(req.peerId);
-    if (entry?.dc && entry.dc.readyState === "open") {
-      this.sendControl(entry.dc, { type: "transfer-decline", transferId });
-    }
+    void this.sendControlIfReady(req.peerId, {
+      type: "transfer-decline",
+      transferId,
+    });
   }
 
   cancelTransfer(transferId: string): void {
     const outJob = this.outgoingJobs.get(transferId);
     if (outJob) {
       outJob.cancelled = true;
-      const entry = this.peers.get(outJob.peerId);
-      if (entry?.dc && entry.dc.readyState === "open") {
-        this.sendControl(entry.dc, { type: "transfer-cancel", transferId });
-      }
+      void this.sendControlIfReady(outJob.peerId, {
+        type: "transfer-cancel",
+        transferId,
+      });
       this.callbacks.onTransferUpdate(transferId, {
         status: "cancelled",
         errorMessage: "Cancelled",
@@ -350,10 +465,10 @@ export class WebRtcManager {
     const inJob = this.activeIncomingJobs.get(transferId);
     if (inJob) {
       inJob.cancelled = true;
-      const entry = this.peers.get(inJob.peerId);
-      if (entry?.dc && entry.dc.readyState === "open") {
-        this.sendControl(entry.dc, { type: "transfer-cancel", transferId });
-      }
+      void this.sendControlIfReady(inJob.peerId, {
+        type: "transfer-cancel",
+        transferId,
+      });
       if (inJob.activeSink) {
         void inJob.activeSink.abort();
         inJob.activeSink = null;
@@ -371,8 +486,8 @@ export class WebRtcManager {
     const trimmed = text.trim();
     if (!trimmed) return false;
     try {
-      const dc = await this.ensureDataChannel(peerId);
-      this.sendControl(dc, {
+      const transport = await this.ensureTransport(peerId);
+      await this.sendControlViaTransport(peerId, transport, {
         type: "text-message",
         id: makeId(),
         text: trimmed.slice(0, 64_000),
@@ -390,15 +505,28 @@ export class WebRtcManager {
 
   removePeer(peerId: string): void {
     const entry = this.peers.get(peerId);
-    if (!entry) return;
-    this.rejectOpenWaiters(entry, new Error("Peer disconnected"));
-    try {
-      entry.dc?.close();
-      entry.pc.close();
-    } catch {
-      // Ignore cleanup errors
+    if (entry) {
+      this.rejectOpenWaiters(entry, new Error("Peer disconnected"));
+      try {
+        entry.dc?.close();
+        entry.pc.close();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.peers.delete(peerId);
     }
-    this.peers.delete(peerId);
+
+    const relay = this.relays.get(peerId);
+    if (relay) {
+      const waiters = relay.readyWaiters.splice(0, relay.readyWaiters.length);
+      for (const waiter of waiters) {
+        waiter.reject(new Error("Peer disconnected"));
+      }
+      for (const tracker of relay.ackWaiters.values()) {
+        tracker.notify();
+      }
+      this.relays.delete(peerId);
+    }
 
     for (const [id, job] of this.outgoingJobs.entries()) {
       if (job.peerId === peerId && !job.cancelled) {
@@ -435,8 +563,145 @@ export class WebRtcManager {
   }
 
   destroyAll(): void {
-    for (const peerId of Array.from(this.peers.keys())) {
+    const peerIds = new Set([...this.peers.keys(), ...this.relays.keys()]);
+    for (const peerId of peerIds) {
       this.removePeer(peerId);
+    }
+  }
+
+  private getKnownPath(peerId: string): ConnectionPath {
+    const entry = this.peers.get(peerId);
+    if (entry?.dc?.readyState === "open" && entry.connectionPath !== "unknown") {
+      return entry.connectionPath;
+    }
+    if (this.relays.get(peerId)?.aesKey) {
+      return "relayed";
+    }
+    return entry?.connectionPath ?? "unknown";
+  }
+
+  private getOrCreateRelay(peerId: string): RelayPeerSession {
+    let session = this.relays.get(peerId);
+    if (!session) {
+      session = {
+        peerId,
+        keyPairPromise: null,
+        sentPub: false,
+        aesKey: null,
+        readyWaiters: [],
+        relayChain: Promise.resolve(),
+        ackWaiters: new Map(),
+      };
+      this.relays.set(peerId, session);
+    }
+    return session;
+  }
+
+  private async ensureE2eRelay(peerId: string): Promise<CryptoKey> {
+    const relay = this.getOrCreateRelay(peerId);
+    if (relay.aesKey) return relay.aesKey;
+
+    if (!relay.keyPairPromise) {
+      relay.keyPairPromise = generateEcdhKeyPair();
+    }
+    const { publicJwkJson } = await relay.keyPairPromise;
+
+    if (!relay.sentPub) {
+      relay.sentPub = true;
+      this.callbacks.sendRelay(peerId, {
+        kind: "ecdh-pub",
+        jwk: publicJwkJson,
+      });
+    }
+
+    if (relay.aesKey) return relay.aesKey;
+
+    return new Promise<CryptoKey>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        relay.sentPub = false;
+        reject(
+          new Error(
+            "Could not reach the other device. Make sure both tabs stay open.",
+          ),
+        );
+      }, RELAY_HANDSHAKE_TIMEOUT_MS);
+
+      relay.readyWaiters.push({
+        resolve: (key) => {
+          clearTimeout(timeout);
+          resolve(key);
+        },
+        reject: (err) => {
+          clearTimeout(timeout);
+          reject(err);
+        },
+      });
+    });
+  }
+
+  /**
+   * Always tries direct WebRTC DataChannel first (full LAN speed, DTLS).
+   * If direct ICE is blocked by router NAT / mDNS / cellular firewall, seamlessly
+   * establishes an ephemeral ECDH + AES-256-GCM encrypted relay with zero server storage.
+   */
+  private async ensureTransport(peerId: string): Promise<ActiveTransport> {
+    const existingEntry = this.peers.get(peerId);
+    if (existingEntry?.dc && existingEntry.dc.readyState === "open") {
+      return { mode: "webrtc", dc: existingEntry.dc };
+    }
+
+    const existingRelay = this.relays.get(peerId);
+    if (existingRelay?.aesKey) {
+      return { mode: "relay", aesKey: existingRelay.aesKey };
+    }
+
+    try {
+      const dc = await this.ensureDataChannel(peerId);
+      return { mode: "webrtc", dc };
+    } catch {
+      const aesKey = await this.ensureE2eRelay(peerId);
+      return { mode: "relay", aesKey };
+    }
+  }
+
+  private async sendControlViaTransport(
+    peerId: string,
+    transport: ActiveTransport,
+    message: DataChannelControlMessage,
+  ): Promise<void> {
+    const json = JSON.stringify(message);
+    if (transport.mode === "webrtc" && transport.dc?.readyState === "open") {
+      transport.dc.send(json);
+      return;
+    }
+    const aesKey = transport.aesKey ?? this.relays.get(peerId)?.aesKey;
+    if (aesKey) {
+      const { iv, data } = await encryptText(aesKey, json);
+      this.callbacks.sendRelay(peerId, {
+        kind: "enc-control",
+        iv,
+        data,
+      });
+    }
+  }
+
+  private async sendControlIfReady(
+    peerId: string,
+    message: DataChannelControlMessage,
+  ): Promise<void> {
+    const entry = this.peers.get(peerId);
+    if (entry?.dc && entry.dc.readyState === "open") {
+      entry.dc.send(JSON.stringify(message));
+      return;
+    }
+    const aesKey = this.relays.get(peerId)?.aesKey;
+    if (aesKey) {
+      const { iv, data } = await encryptText(aesKey, JSON.stringify(message));
+      this.callbacks.sendRelay(peerId, {
+        kind: "enc-control",
+        iv,
+        data,
+      });
     }
   }
 
@@ -460,7 +725,7 @@ export class WebRtcManager {
     }
 
     if (existing) {
-      this.removePeer(peerId);
+      this.resetPeerConnection(peerId, new Error("Reconnecting"));
     }
 
     const pc = new RTCPeerConnection(getRtcConfiguration());
@@ -517,7 +782,7 @@ export class WebRtcManager {
         pc.connectionState === "failed" ||
         pc.connectionState === "closed"
       ) {
-        this.rejectOpenWaiters(entry, new Error("Peer connection failed"));
+        this.rejectOpenWaiters(entry, new Error("Direct WebRTC failed"));
       }
     };
 
@@ -528,10 +793,7 @@ export class WebRtcManager {
       ) {
         void this.refreshConnectionPath(entry);
       } else if (pc.iceConnectionState === "failed") {
-        const msg = hasTurnConfigured()
-          ? "WebRTC connection failed. Please retry."
-          : "Direct P2P blocked by network/NAT. Connect both devices to the same Wi-Fi, or configure a TURN server.";
-        this.resetPeerConnection(peerId, new Error(msg));
+        this.resetPeerConnection(peerId, new Error("Direct ICE failed"));
       }
     };
 
@@ -598,11 +860,8 @@ export class WebRtcManager {
 
     return new Promise<RTCDataChannel>((resolve, reject) => {
       const timeout = setTimeout(() => {
-        const msg = hasTurnConfigured()
-          ? "Timed out connecting to device. Make sure both tabs stay open and retry."
-          : "Direct P2P timed out (cellular or strict firewall NAT). Put both devices on the same Wi-Fi, or configure TURN credentials.";
-        this.resetPeerConnection(peerId, new Error(msg));
-      }, 18_000);
+        this.resetPeerConnection(peerId, new Error("Direct WebRTC timed out"));
+      }, WEBRTC_DIRECT_TIMEOUT_MS);
 
       entry.openWaiters.push({
         resolve: (dc) => {
@@ -660,15 +919,6 @@ export class WebRtcManager {
     if (path !== "unknown" && path !== entry.connectionPath) {
       entry.connectionPath = path;
       this.callbacks.onConnectionPathChange(entry.peerId, path);
-    }
-  }
-
-  private sendControl(
-    dc: RTCDataChannel,
-    message: DataChannelControlMessage,
-  ): void {
-    if (dc.readyState === "open") {
-      dc.send(JSON.stringify(message));
     }
   }
 
@@ -865,15 +1115,16 @@ export class WebRtcManager {
         transferredBytes: job.transferredBytes,
         speedBps: job.ewmaSpeedBps,
         etaSeconds: eta,
-        connectionPath: this.peers.get(peerId)?.connectionPath ?? "unknown",
+        connectionPath: this.getKnownPath(peerId),
       });
     }
   }
 
   private async streamOutgoingJob(job: OutgoingTransferJob): Promise<void> {
-    const entry = this.peers.get(job.peerId);
-    const dc = entry?.dc;
-    if (!dc || dc.readyState !== "open") {
+    let transport: ActiveTransport;
+    try {
+      transport = await this.ensureTransport(job.peerId);
+    } catch {
       this.callbacks.onTransferUpdate(job.transferId, {
         status: "failed",
         errorMessage: "Peer connection is not open",
@@ -887,11 +1138,30 @@ export class WebRtcManager {
     let lastTickBytes = 0;
     let transferredBytes = 0;
     let ewmaSpeedBps = 0;
+    let chunkSeq = 0;
+
+    const relaySession =
+      transport.mode === "relay" ? this.relays.get(job.peerId) : undefined;
+    let ackResolve: (() => void) | null = null;
+    const ackState = {
+      ackedSeq: -1,
+      notify: () => {
+        if (ackResolve) {
+          const fn = ackResolve;
+          ackResolve = null;
+          fn();
+        }
+      },
+    };
+    if (relaySession) {
+      relaySession.ackWaiters.set(job.transferId, ackState);
+    }
 
     this.callbacks.onTransferUpdate(job.transferId, {
       status: "transferring",
       startedAt,
-      connectionPath: entry.connectionPath,
+      connectionPath:
+        transport.mode === "relay" ? "relayed" : this.getKnownPath(job.peerId),
     });
 
     try {
@@ -905,7 +1175,7 @@ export class WebRtcManager {
           currentFileIndex: i,
         });
 
-        this.sendControl(dc, {
+        await this.sendControlViaTransport(job.peerId, transport, {
           type: "file-start",
           transferId: job.transferId,
           fileIndex: i,
@@ -918,26 +1188,51 @@ export class WebRtcManager {
         let offset = 0;
         while (offset < file.size) {
           if (job.cancelled) break;
-          if (dc.readyState !== "open") {
-            throw new Error("Connection closed during transfer");
-          }
-
-          if (dc.bufferedAmount >= BUFFER_HIGH_WATER) {
-            await this.waitForBufferLow(dc);
-          }
 
           const slice = file.slice(offset, offset + CHUNK_SIZE);
           const buffer = await slice.arrayBuffer();
           if (job.cancelled) break;
 
-          dc.send(buffer);
+          if (transport.mode === "webrtc" && transport.dc) {
+            if (transport.dc.readyState !== "open") {
+              throw new Error("Connection closed during transfer");
+            }
+            if (transport.dc.bufferedAmount >= BUFFER_HIGH_WATER) {
+              await this.waitForBufferLow(transport.dc);
+            }
+            transport.dc.send(buffer);
+          } else if (transport.mode === "relay" && transport.aesKey) {
+            while (
+              !job.cancelled &&
+              chunkSeq - ackState.ackedSeq > RELAY_WINDOW_SIZE
+            ) {
+              await new Promise<void>((resolve) => {
+                ackResolve = resolve;
+                setTimeout(resolve, 250);
+              });
+            }
+            if (job.cancelled) break;
+            const { iv, data } = await encryptBuffer(transport.aesKey, buffer);
+            this.callbacks.sendRelay(job.peerId, {
+              kind: "enc-chunk",
+              transferId: job.transferId,
+              seq: chunkSeq,
+              iv,
+              data,
+            });
+            chunkSeq += 1;
+          } else {
+            throw new Error("Transport unavailable");
+          }
+
           offset += buffer.byteLength;
           transferredBytes += buffer.byteLength;
 
           const now = Date.now();
           const dt = (now - lastTickAt) / 1000;
           if (dt >= 0.12 || transferredBytes >= job.totalBytes) {
-            const instSpeed = dt > 0 ? (transferredBytes - lastTickBytes) / dt : 0;
+            const instSpeed =
+              dt > 0 ? (transferredBytes - lastTickBytes) / dt : 0;
             ewmaSpeedBps =
               ewmaSpeedBps === 0
                 ? instSpeed
@@ -952,19 +1247,25 @@ export class WebRtcManager {
               transferredBytes,
               speedBps: ewmaSpeedBps,
               etaSeconds: eta,
-              connectionPath: entry.connectionPath,
+              connectionPath:
+                transport.mode === "relay"
+                  ? "relayed"
+                  : this.getKnownPath(job.peerId),
             });
           }
         }
 
         if (job.cancelled) break;
 
-        // Wait for channel buffer to drain before closing file boundary
-        if (dc.bufferedAmount > BUFFER_LOW_THRESHOLD) {
-          await this.waitForBufferLow(dc);
+        if (
+          transport.mode === "webrtc" &&
+          transport.dc &&
+          transport.dc.bufferedAmount > BUFFER_LOW_THRESHOLD
+        ) {
+          await this.waitForBufferLow(transport.dc);
         }
 
-        this.sendControl(dc, {
+        await this.sendControlViaTransport(job.peerId, transport, {
           type: "file-end",
           transferId: job.transferId,
           fileIndex: i,
@@ -973,7 +1274,7 @@ export class WebRtcManager {
       }
 
       if (!job.cancelled) {
-        this.sendControl(dc, {
+        await this.sendControlViaTransport(job.peerId, transport, {
           type: "transfer-complete",
           transferId: job.transferId,
         });
@@ -1001,6 +1302,9 @@ export class WebRtcManager {
         this.callbacks.onToast("error", message);
       }
     } finally {
+      if (relaySession) {
+        relaySession.ackWaiters.delete(job.transferId);
+      }
       await transferWakeLock.release();
     }
   }
