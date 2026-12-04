@@ -28,12 +28,11 @@ export function resolveSignalingUrl(): string {
 
   const isHttps = window.location.protocol === "https:";
   const protocol = isHttps ? "wss:" : "ws:";
-  const hostname = window.location.hostname;
-  const port = window.location.port;
 
-  // In local dev (e.g. localhost:3000 or LAN IP:3000), connect to signaling on :8080
-  if (port === "3000" || hostname === "localhost" || hostname === "127.0.0.1") {
-    return `${protocol}//${hostname}:8080/ws`;
+  // In local `next dev`, connect to the standalone signaling server on :8080.
+  // In production builds (Docker / Dokploy), default to same-origin `/ws`.
+  if (process.env.NODE_ENV === "development") {
+    return `${protocol}//${window.location.hostname}:8080/ws`;
   }
 
   return `${protocol}//${window.location.host}/ws`;

@@ -110,21 +110,31 @@ See [`.env.example`](./.env.example) for the complete template:
 
 ## Docker & Dokploy Deployment
 
-Run locally with Docker Compose:
+The root [`Dockerfile`](./Dockerfile) runs **both** the Next.js standalone web app (`/`) and the WebSocket signaling server (`/ws`) inside a single container on port `3000`—zero extra reverse-proxy rules or env vars required.
+
+### One-Click Dokploy Application
+
+1. Create a new **Application** in Dokploy pointing to `https://github.com/adnansamirswe/byzo_share.git`.
+2. Set **Build Type** to `Dockerfile` (default path `Dockerfile`, context `.`).
+3. Attach your domain (`share.byzo.cc`) to container port **`3000`** with HTTPS enabled and click **Deploy**.
+4. *(Optional)* Set `ALLOWED_ORIGINS=https://share.byzo.cc` in environment variables.
+
+### Standard Docker / Docker Compose
+
+```bash
+# Single container
+docker build -t byzo-share .
+docker run -d --name byzo-share -p 3000:3000 --restart unless-stopped byzo-share
+```
+
+Or with Docker Compose (add `--profile turn` for the bundled `coturn` relay):
 
 ```bash
 cp .env.example .env
-# Edit .env with your domain and optional TURN credentials
 docker compose up -d --build
 ```
 
-To include the bundled `coturn` TURN relay for peers behind strict firewalls:
-
-```bash
-docker compose --profile turn up -d --build
-```
-
-For full Dokploy + Traefik routing notes (WebSocket `/ws` path forwarding, `X-Forwarded-For` nearby grouping, and firewall ports for `coturn`), see **[`DOKPLOY.md`](./DOKPLOY.md)**.
+For full Dokploy notes, separate signaling scaling (`signaling/Dockerfile`), and `coturn` firewall ports, see **[`DOKPLOY.md`](./DOKPLOY.md)**.
 
 ## Privacy & Security
 

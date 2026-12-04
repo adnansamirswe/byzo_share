@@ -2,7 +2,8 @@
 .gitignore
 .next
 node_modules
-signaling
+signaling/node_modules
+signaling/dist
 .env
 .env.*
 !.env.example
@@ -10,3 +11,4 @@ signaling
 README.md
 DOKPLOY.md
 docker-compose.yml
+public/Byzo Share Tech Logo.png

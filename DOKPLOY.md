@@ -1,54 +1,55 @@
-# Deploying Byzo Share on Dokploy
+# Deploying Byzo Share (Docker & Dokploy)
 
-Byzo Share (`share.byzo.cc`) consists of two stateless services plus an optional `coturn` relay for restrictive firewalls. There is no database and no file storage volume.
+Byzo Share (`share.byzo.cc`) ships with an all-in-one root [`Dockerfile`](./Dockerfile) that runs **both** the Next.js standalone web app (`/`) and the WebSocket signaling server (`/ws`) behind a single port (`3000`). No database, no volumes, and no extra reverse-proxy path rules are required.
 
-## 1. Services & Ports
+---
 
-| Service | Build Context / Dockerfile | Internal Port | Healthcheck |
-| --- | --- | --- | --- |
-| `web` (Next.js standalone) | `./Dockerfile` | `3000` | `GET /robots.txt` |
-| `signaling` (Node + `ws`) | `./signaling/Dockerfile` | `8080` | `GET /health` |
-| `coturn` (optional TURN relay) | `coturn/coturn:4.6-alpine` | `3478` (UDP/TCP), `5349` (TLS), `49152-49252/udp` | — |
+## Option 1 — One-Click Dokploy Application (Recommended)
 
-## 2. Routing & WebSocket Path in Dokploy (Traefik)
+1. In Dokploy, create a new **Application** and connect `https://github.com/adnansamirswe/byzo_share.git` (`main` branch).
+2. **Build Type**: select **Dockerfile** (Docker File Path: `Dockerfile`, Context Path: `.`).
+3. **Domain**: add `share.byzo.cc` (or your own domain) pointing to container port **`3000`** with HTTPS enabled.
+4. **Environment Variables** *(optional — works out of the box with zero env vars!)*:
+   - `NEXT_PUBLIC_SITE_URL=https://share.byzo.cc`
+   - `ALLOWED_ORIGINS=https://share.byzo.cc` *(recommended in production to restrict WebSocket origins)*
+   - Leave `NEXT_PUBLIC_SIGNALING_URL` blank — the browser automatically connects to `wss://<your-domain>/ws` on the same container.
+5. Click **Deploy**.
 
-You can expose the signaling server in either of two ways:
+Healthcheck endpoint: `GET /health` (returns `200 OK` JSON from the signaling server).
 
-### Option A — Single Domain with `/ws` Path (Recommended)
-- Route `https://share.byzo.cc` (path `/`) → `web:3000`
-- Route `https://share.byzo.cc` (path `/ws`) → `signaling:8080`
-- Set `NEXT_PUBLIC_SIGNALING_URL=wss://share.byzo.cc/ws`
+---
 
-### Option B — Dedicated Subdomain
-- Route `https://share.byzo.cc` → `web:3000`
-- Route `https://ws.share.byzo.cc` → `signaling:8080`
-- Set `NEXT_PUBLIC_SIGNALING_URL=wss://ws.share.byzo.cc/ws`
+## Option 2 — Standard Docker Run / Docker Compose
 
-> **Important for Nearby Discovery (`x-forwarded-for`)**: Traefik in Dokploy automatically forwards the real client public IP in `X-Forwarded-For` (and Cloudflare adds `CF-Connecting-IP`). The signaling server reads `cf-connecting-ip`, then `x-forwarded-for`, then `x-real-ip`, and hashes it with an ephemeral process salt so devices on the same Wi-Fi automatically see each other without storing raw IPs.
+Build and run directly with Docker:
 
-## 3. Required Environment Variables
+```bash
+docker build -t byzo-share .
+docker run -d --name byzo-share -p 3000:3000 --restart unless-stopped byzo-share
+```
 
-### `web` Service (set as Build Arguments & Runtime Env in Dokploy)
-Because `NEXT_PUBLIC_*` variables are baked into the client bundle at build time, make sure they are available during the Docker build step:
-- `NEXT_PUBLIC_SITE_URL=https://share.byzo.cc`
-- `NEXT_PUBLIC_SIGNALING_URL=wss://share.byzo.cc/ws`
-- `NEXT_PUBLIC_STUN_URLS=stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302`
-- `NEXT_PUBLIC_TURN_URLS=turn:turn.share.byzo.cc:3478` *(optional)*
-- `NEXT_PUBLIC_TURN_USERNAME=<turn-user>` *(optional)*
-- `NEXT_PUBLIC_TURN_CREDENTIAL=<turn-pass>` *(optional)*
+Or with Docker Compose:
 
-### `signaling` Service
-- `PORT=8080`
-- `HOST=0.0.0.0`
-- `WS_PATH=/ws`
-- `ALLOWED_ORIGINS=https://share.byzo.cc`
+```bash
+cp .env.example .env
+docker compose up -d --build
+```
 
-## 4. Optional `coturn` Service (Firewall / Symmetric NAT Fallback)
+Open `http://localhost:3000` — both the UI and `/ws` signaling run on port `3000`.
 
-1. Point an `A` record (DNS-only / unproxied if using Cloudflare) `turn.share.byzo.cc` to your VPS public IPv4.
-2. Open firewall ports:
-   - `3478/udp` and `3478/tcp` (STUN/TURN)
-   - `5349/tcp` (TURNS if you attach TLS certs)
-   - `49152-49252/udp` (TURN relay media range)
-3. Start with the `turn` profile in Docker Compose (`docker compose --profile turn up -d`) or deploy `coturn` as a standalone compose service in Dokploy with `network_mode: host`.
-4. Set `NEXT_PUBLIC_TURN_URLS`, `NEXT_PUBLIC_TURN_USERNAME`, and `NEXT_PUBLIC_TURN_CREDENTIAL` on the `web` build so peers behind symmetric NAT fall back cleanly (displayed as a **Relayed** badge in the UI).
+---
+
+## Option 3 — Separate Signaling Container (Advanced)
+
+If you want to scale the signaling server independently, deploy [`signaling/Dockerfile`](./signaling/Dockerfile) on port `8080`, route `/ws` (or `ws.share.byzo.cc`) to it, and set `NEXT_PUBLIC_SIGNALING_URL=wss://ws.share.byzo.cc/ws` on the web build.
+
+> **Nearby Discovery (`X-Forwarded-For`)**: Dokploy's Traefik proxy and Cloudflare automatically forward the client's public IP via `CF-Connecting-IP` / `X-Forwarded-For`. The unified entrypoint preserves those headers when forwarding `/ws` to the signaling server, which hashes them with an ephemeral process salt so devices on the same Wi-Fi discover each other automatically without storing raw IPs.
+
+---
+
+## Optional `coturn` Service (Firewall / Symmetric NAT Fallback)
+
+1. Point an unproxied `A` record `turn.share.byzo.cc` to your VPS public IPv4.
+2. Open firewall ports `3478/udp`, `3478/tcp`, `5349/tcp`, and `49152-49252/udp`.
+3. Start with `docker compose --profile turn up -d` (after filling `TURN_*` in `.env`).
+4. Set `NEXT_PUBLIC_TURN_URLS`, `NEXT_PUBLIC_TURN_USERNAME`, and `NEXT_PUBLIC_TURN_CREDENTIAL` as build arguments on the web build so peers behind symmetric NAT fall back cleanly (shown as a **Relayed** badge in the UI).
