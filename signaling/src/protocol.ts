@@ -36,13 +36,13 @@ const SignalPayloadSchema = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("offer"),
-      sdp: z.string().min(1).max(32768),
+      sdp: z.string().min(1).max(65536),
     })
     .strict(),
   z
     .object({
       kind: z.literal("answer"),
-      sdp: z.string().min(1).max(32768),
+      sdp: z.string().min(1).max(65536),
     })
     .strict(),
   z
@@ -57,6 +57,7 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("hello"),
+      clientId: PeerIdSchema.optional(),
       displayName: DisplayNameSchema,
       avatarColor: HexColorSchema,
       deviceType: DeviceTypeSchema,

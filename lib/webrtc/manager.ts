@@ -5,7 +5,11 @@ import type {
   TransferFileItem,
   TransferSession,
 } from "@/store/use-share-store";
-import { getRtcConfiguration, inspectConnectionPath } from "./ice-config";
+import {
+  getRtcConfiguration,
+  hasTurnConfigured,
+  inspectConnectionPath,
+} from "./ice-config";
 import {
   BUFFER_HIGH_WATER,
   BUFFER_LOW_THRESHOLD,
@@ -25,6 +29,7 @@ export interface WebRtcManagerCallbacks {
   getSelfPeerId: () => string | null;
   getPeerName: (peerId: string) => string;
   getPeerColor: (peerId: string) => string;
+  resolveLivePeerId: (peerId: string, fallbackPeerName: string) => string | null;
   sendSignal: (toPeerId: string, payload: SignalPayload) => void;
   onConnectionPathChange: (peerId: string, path: ConnectionPath) => void;
   onTransferUpsert: (session: TransferSession) => void;
@@ -41,6 +46,7 @@ interface PeerConnectionEntry {
   makingOffer: boolean;
   ignoreOffer: boolean;
   pendingCandidates: RTCIceCandidateInit[];
+  signalChain: Promise<void>;
   openWaiters: Array<{
     resolve: (dc: RTCDataChannel) => void;
     reject: (err: Error) => void;
@@ -51,6 +57,7 @@ interface PeerConnectionEntry {
 interface OutgoingTransferJob {
   transferId: string;
   peerId: string;
+  peerName: string;
   files: File[];
   fileItems: TransferFileItem[];
   totalBytes: number;
@@ -93,8 +100,22 @@ export class WebRtcManager {
     this.callbacks = callbacks;
   }
 
-  async handleSignal(fromPeerId: string, payload: SignalPayload): Promise<void> {
+  handleSignal(fromPeerId: string, payload: SignalPayload): Promise<void> {
     const entry = this.getOrCreateEntry(fromPeerId, false);
+    entry.signalChain = entry.signalChain
+      .then(() => this.processSignal(entry, fromPeerId, payload))
+      .catch(() => {
+        // Keep queue alive for subsequent signals
+      });
+    return entry.signalChain;
+  }
+
+  private async processSignal(
+    entry: PeerConnectionEntry,
+    fromPeerId: string,
+    payload: SignalPayload,
+  ): Promise<void> {
+    if (entry.pc.signalingState === "closed") return;
     const selfId = this.callbacks.getSelfPeerId() ?? "";
     const polite = selfId < fromPeerId;
 
@@ -104,6 +125,10 @@ export class WebRtcManager {
           entry.makingOffer || entry.pc.signalingState !== "stable";
         entry.ignoreOffer = !polite && offerCollision;
         if (entry.ignoreOffer) return;
+
+        if (offerCollision) {
+          await entry.pc.setLocalDescription({ type: "rollback" });
+        }
 
         await entry.pc.setRemoteDescription({
           type: "offer",
@@ -155,9 +180,11 @@ export class WebRtcManager {
       })),
     );
 
+    const peerName = this.callbacks.getPeerName(peerId);
     const job: OutgoingTransferJob = {
       transferId,
       peerId,
+      peerName,
       files,
       fileItems,
       totalBytes,
@@ -166,7 +193,6 @@ export class WebRtcManager {
     };
     this.outgoingJobs.set(transferId, job);
 
-    const peerName = this.callbacks.getPeerName(peerId);
     const existingPath = this.peers.get(peerId)?.connectionPath ?? "unknown";
 
     this.callbacks.onTransferUpsert({
@@ -218,7 +244,20 @@ export class WebRtcManager {
       );
       return;
     }
-    await this.sendFiles(oldJob.peerId, oldJob.files);
+
+    const livePeerId = this.callbacks.resolveLivePeerId(
+      oldJob.peerId,
+      oldJob.peerName,
+    );
+    if (!livePeerId) {
+      this.callbacks.onToast(
+        "error",
+        `${oldJob.peerName} is offline. Wait for it to appear on the radar and try again.`,
+      );
+      return;
+    }
+
+    await this.sendFiles(livePeerId, oldJob.files);
   }
 
   async acceptIncomingTransfer(
@@ -432,6 +471,7 @@ export class WebRtcManager {
       makingOffer: false,
       ignoreOffer: false,
       pendingCandidates: [],
+      signalChain: Promise.resolve(),
       openWaiters: [],
       connectionPath: "unknown",
     };
@@ -440,7 +480,14 @@ export class WebRtcManager {
       if (event.candidate) {
         this.callbacks.sendSignal(peerId, {
           kind: "ice-candidate",
-          candidate: event.candidate.toJSON(),
+          candidate: {
+            candidate: event.candidate.candidate,
+            sdpMid: event.candidate.sdpMid ?? null,
+            sdpMLineIndex: event.candidate.sdpMLineIndex ?? null,
+            ...(event.candidate.usernameFragment != null
+              ? { usernameFragment: event.candidate.usernameFragment }
+              : {}),
+          },
         });
       }
     };
@@ -480,6 +527,11 @@ export class WebRtcManager {
         pc.iceConnectionState === "completed"
       ) {
         void this.refreshConnectionPath(entry);
+      } else if (pc.iceConnectionState === "failed") {
+        const msg = hasTurnConfigured()
+          ? "WebRTC connection failed. Please retry."
+          : "Direct P2P blocked by network/NAT. Connect both devices to the same Wi-Fi, or configure a TURN server.";
+        this.resetPeerConnection(peerId, new Error(msg));
       }
     };
 
@@ -505,13 +557,18 @@ export class WebRtcManager {
     dc.binaryType = "arraybuffer";
     dc.bufferedAmountLowThreshold = BUFFER_LOW_THRESHOLD;
 
-    dc.onopen = () => {
+    const handleOpen = () => {
       void this.refreshConnectionPath(entry);
       const waiters = entry.openWaiters.splice(0, entry.openWaiters.length);
       for (const waiter of waiters) {
         waiter.resolve(dc);
       }
     };
+
+    dc.onopen = handleOpen;
+    if (dc.readyState === "open") {
+      handleOpen();
+    }
 
     dc.onclose = () => {
       if (entry.dc === dc) {
@@ -541,12 +598,11 @@ export class WebRtcManager {
 
     return new Promise<RTCDataChannel>((resolve, reject) => {
       const timeout = setTimeout(() => {
-        reject(
-          new Error(
-            "Timed out connecting directly. Make sure both devices are online.",
-          ),
-        );
-      }, 15_000);
+        const msg = hasTurnConfigured()
+          ? "Timed out connecting to device. Make sure both tabs stay open and retry."
+          : "Direct P2P timed out (cellular or strict firewall NAT). Put both devices on the same Wi-Fi, or configure TURN credentials.";
+        this.resetPeerConnection(peerId, new Error(msg));
+      }, 18_000);
 
       entry.openWaiters.push({
         resolve: (dc) => {
@@ -559,6 +615,19 @@ export class WebRtcManager {
         },
       });
     });
+  }
+
+  private resetPeerConnection(peerId: string, err: Error): void {
+    const entry = this.peers.get(peerId);
+    if (!entry) return;
+    this.peers.delete(peerId);
+    this.rejectOpenWaiters(entry, err);
+    try {
+      entry.dc?.close();
+      entry.pc.close();
+    } catch {
+      // Ignore cleanup errors
+    }
   }
 
   private rejectOpenWaiters(entry: PeerConnectionEntry, err: Error): void {

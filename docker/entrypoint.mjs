@@ -112,7 +112,14 @@ proxyServer.on("upgrade", (req, clientSocket, head) => {
     return;
   }
 
+  clientSocket.setTimeout(0);
+  clientSocket.setNoDelay(true);
+  clientSocket.setKeepAlive(true, 15_000);
+
   const upstream = net.connect(SIGNALING_PORT, "127.0.0.1", () => {
+    upstream.setTimeout(0);
+    upstream.setNoDelay(true);
+    upstream.setKeepAlive(true, 15_000);
     const headers = buildForwardedHeaders(req);
     const lines = [`${req.method ?? "GET"} ${req.url ?? WS_PATH} HTTP/1.1`];
     for (const [key, value] of Object.entries(headers)) {

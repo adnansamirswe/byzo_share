@@ -1,9 +1,14 @@
 import type { ConnectionPath } from "@/store/use-share-store";
 
 const DEFAULT_STUN_URLS = [
+  "stun:stun.cloudflare.com:3478",
   "stun:stun.l.google.com:19302",
   "stun:stun1.l.google.com:19302",
 ];
+
+export function hasTurnConfigured(): boolean {
+  return parseUrlList(process.env.NEXT_PUBLIC_TURN_URLS).length > 0;
+}
 
 function parseUrlList(raw: string | undefined): string[] {
   if (!raw) return [];

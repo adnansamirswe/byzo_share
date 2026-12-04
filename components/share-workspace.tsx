@@ -52,6 +52,9 @@ export function ShareWorkspace() {
   const signalingRef = React.useRef<SignalingClient | null>(null);
   const webrtcRef = React.useRef<WebRtcManager | null>(null);
   const webrtcPromiseRef = React.useRef<Promise<WebRtcManager> | null>(null);
+  const pendingSignalQueueRef = React.useRef<
+    Array<{ from: string; payload: SignalPayload }>
+  >([]);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const pendingFileTargetRef = React.useRef<PeerInfo | null>(null);
   const dragCounterRef = React.useRef(0);
@@ -72,6 +75,14 @@ export function ShareWorkspace() {
               useShareStore
                 .getState()
                 .peers.find((p) => p.id === peerId)?.avatarColor ?? "#01cfbe",
+            resolveLivePeerId: (peerId, fallbackPeerName) => {
+              const livePeers = useShareStore.getState().peers;
+              if (livePeers.some((p) => p.id === peerId)) return peerId;
+              const byName = livePeers.find(
+                (p) => p.displayName === fallbackPeerName,
+              );
+              return byName?.id ?? null;
+            },
             sendSignal: (to, payload) => {
               signalingRef.current?.sendSignal(to, payload);
             },
@@ -115,6 +126,13 @@ export function ShareWorkspace() {
             },
           });
           webrtcRef.current = manager;
+          const queued = pendingSignalQueueRef.current.splice(
+            0,
+            pendingSignalQueueRef.current.length,
+          );
+          for (const item of queued) {
+            void manager.handleSignal(item.from, item.payload);
+          }
           return manager;
         },
       );
@@ -168,9 +186,12 @@ export function ShareWorkspace() {
           syncRoomQueryParam(null);
         },
         onSignal: (fromPeerId: string, payload: SignalPayload) => {
-          void getWebRtcManager().then((mgr) =>
-            mgr.handleSignal(fromPeerId, payload),
-          );
+          if (webrtcRef.current) {
+            void webrtcRef.current.handleSignal(fromPeerId, payload);
+          } else {
+            pendingSignalQueueRef.current.push({ from: fromPeerId, payload });
+            void getWebRtcManager();
+          }
         },
         onError: (_code, message) => {
           toast.error(message);

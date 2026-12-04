@@ -38,6 +38,25 @@ export function resolveSignalingUrl(): string {
   return `${protocol}//${window.location.host}/ws`;
 }
 
+const CLIENT_ID_STORAGE_KEY = "byzo-share-tab-client-id";
+
+function getOrCreateTabClientId(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  try {
+    const existing = window.sessionStorage.getItem(CLIENT_ID_STORAGE_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{8,48}$/.test(existing)) {
+      return existing;
+    }
+    const bytes = new Uint8Array(12);
+    window.crypto.getRandomValues(bytes);
+    const created = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    window.sessionStorage.setItem(CLIENT_ID_STORAGE_KEY, created);
+    return created;
+  } catch {
+    return undefined;
+  }
+}
+
 export class SignalingClient {
   private ws: WebSocket | null = null;
   private handlers: SignalingClientHandlers;
@@ -152,8 +171,10 @@ export class SignalingClient {
 
     ws.onopen = () => {
       this.reconnectAttempts = 0;
+      const clientId = getOrCreateTabClientId();
       this.send({
         type: "hello",
+        ...(clientId ? { clientId } : {}),
         displayName: this.identity.displayName,
         avatarColor: this.identity.avatarColor,
         deviceType: this.identity.deviceType,

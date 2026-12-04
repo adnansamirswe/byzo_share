@@ -17,10 +17,10 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? "")
   .map((item) => item.trim())
   .filter(Boolean);
 
-const MAX_PAYLOAD_BYTES = 64 * 1024;
-const HEARTBEAT_INTERVAL_MS = 25_000;
+const MAX_PAYLOAD_BYTES = 128 * 1024;
+const HEARTBEAT_INTERVAL_MS = 30_000;
 const RATE_WINDOW_MS = 10_000;
-const MAX_MESSAGES_PER_WINDOW = 160;
+const MAX_MESSAGES_PER_WINDOW = 240;
 const MAX_CONNECTIONS_PER_IP = 40;
 
 interface ClientSession {
@@ -404,6 +404,19 @@ wss.on("connection", (ws: WebSocket, _req: http.IncomingMessage, ipHash: string)
     }
 
     if (msg.type === "hello") {
+      // Allow reconnecting tabs to reclaim their previous peer ID if not held by an active live socket
+      if (msg.clientId && msg.clientId !== session.id) {
+        const existing = clients.get(msg.clientId);
+        if (!existing || existing.ws.readyState !== WebSocket.OPEN) {
+          if (existing) cleanupSession(existing);
+          clients.delete(session.id);
+          removeFromRoom(nearbyRooms, session.nearbyKey, session.id);
+          session.id = msg.clientId;
+          clients.set(session.id, session);
+          addToRoom(nearbyRooms, session.nearbyKey, session.id);
+        }
+      }
+
       session.displayName = msg.displayName;
       session.avatarColor = msg.avatarColor;
       session.deviceType = msg.deviceType;
