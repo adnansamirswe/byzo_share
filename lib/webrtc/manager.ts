@@ -1,7 +1,6 @@
 import type { RelayPayload, SignalPayload } from "@/lib/signaling-client/types";
 import type {
   ConnectionPath,
-  IncomingTransferRequest,
   TransferFileItem,
   TransferSession,
 } from "@/store/use-share-store";
@@ -20,7 +19,6 @@ import {
 import {
   createDiskSink,
   type FileStreamSink,
-  type PreparedSaveTargets,
 } from "./disk-writer";
 import { transferWakeLock } from "./wake-lock";
 import {
@@ -46,7 +44,6 @@ export interface WebRtcManagerCallbacks {
   onConnectionPathChange: (peerId: string, path: ConnectionPath) => void;
   onTransferUpsert: (session: TransferSession) => void;
   onTransferUpdate: (id: string, patch: Partial<TransferSession>) => void;
-  onIncomingRequest: (req: IncomingTransferRequest | null) => void;
   onTextReceived: (peerId: string, id: string, text: string) => void;
   onToast: (kind: "success" | "error" | "info", message: string) => void;
 }
@@ -101,7 +98,6 @@ interface IncomingTransferJob {
   peerId: string;
   files: TransferFileItem[];
   totalBytes: number;
-  targets: PreparedSaveTargets;
   activeSink: FileStreamSink | null;
   activeFileIndex: number;
   transferredBytes: number;
@@ -125,7 +121,6 @@ export class WebRtcManager {
   private peers = new Map<string, PeerConnectionEntry>();
   private relays = new Map<string, RelayPeerSession>();
   private outgoingJobs = new Map<string, OutgoingTransferJob>();
-  private pendingIncomingOffers = new Map<string, IncomingTransferRequest>();
   private activeIncomingJobs = new Map<string, IncomingTransferJob>();
 
   constructor(callbacks: WebRtcManagerCallbacks) {
@@ -317,7 +312,7 @@ export class WebRtcManager {
       currentFileIndex: 0,
       speedBps: 0,
       etaSeconds: 0,
-      status: "pending-acceptance",
+      status: "connecting",
       startedAt: Date.now(),
       connectionPath: existingPath,
     });
@@ -335,6 +330,9 @@ export class WebRtcManager {
         files: fileItems,
         totalBytes,
       });
+
+      job.started = true;
+      void this.streamOutgoingJob(job, transport);
       return transferId;
     } catch (err) {
       const message =
@@ -371,80 +369,6 @@ export class WebRtcManager {
     }
 
     await this.sendFiles(livePeerId, oldJob.files);
-  }
-
-  async acceptIncomingTransfer(
-    transferId: string,
-    targets: PreparedSaveTargets,
-  ): Promise<void> {
-    const req = this.pendingIncomingOffers.get(transferId);
-    if (!req) return;
-    this.pendingIncomingOffers.delete(transferId);
-    this.callbacks.onIncomingRequest(null);
-
-    const now = Date.now();
-    const job: IncomingTransferJob = {
-      transferId,
-      peerId: req.peerId,
-      files: req.files,
-      totalBytes: req.totalBytes,
-      targets,
-      activeSink: null,
-      activeFileIndex: 0,
-      transferredBytes: 0,
-      startedAt: now,
-      lastTickAt: now,
-      lastTickBytes: 0,
-      ewmaSpeedBps: 0,
-      writeChain: Promise.resolve(),
-      cancelled: false,
-    };
-    this.activeIncomingJobs.set(transferId, job);
-
-    this.callbacks.onTransferUpsert({
-      id: transferId,
-      peerId: req.peerId,
-      peerName: req.peerName,
-      direction: "incoming",
-      files: req.files,
-      totalBytes: req.totalBytes,
-      transferredBytes: 0,
-      currentFileIndex: 0,
-      speedBps: 0,
-      etaSeconds: 0,
-      status: "transferring",
-      startedAt: now,
-      connectionPath: this.getKnownPath(req.peerId),
-    });
-
-    await transferWakeLock.acquire();
-
-    try {
-      const transport = await this.ensureTransport(req.peerId);
-      await this.sendControlViaTransport(req.peerId, transport, {
-        type: "transfer-accept",
-        transferId,
-      });
-    } catch {
-      await transferWakeLock.release();
-      this.activeIncomingJobs.delete(transferId);
-      this.callbacks.onTransferUpdate(transferId, {
-        status: "failed",
-        errorMessage: "Peer connection dropped before transfer started.",
-      });
-    }
-  }
-
-  declineIncomingTransfer(transferId: string): void {
-    const req = this.pendingIncomingOffers.get(transferId);
-    if (!req) return;
-    this.pendingIncomingOffers.delete(transferId);
-    this.callbacks.onIncomingRequest(null);
-
-    void this.sendControlIfReady(req.peerId, {
-      type: "transfer-decline",
-      transferId,
-    });
   }
 
   cancelTransfer(transferId: string): void {
@@ -551,13 +475,6 @@ export class WebRtcManager {
           status: "failed",
           errorMessage: "Sender disconnected",
         });
-      }
-    }
-
-    for (const [id, req] of this.pendingIncomingOffers.entries()) {
-      if (req.peerId === peerId) {
-        this.pendingIncomingOffers.delete(id);
-        this.callbacks.onIncomingRequest(null);
       }
     }
   }
@@ -936,41 +853,47 @@ export class WebRtcManager {
 
     switch (msg.type) {
       case "transfer-offer": {
-        const request: IncomingTransferRequest = {
+        const now = Date.now();
+        const peerName = this.callbacks.getPeerName(peerId);
+        const job: IncomingTransferJob = {
           transferId: msg.transferId,
           peerId,
-          peerName: this.callbacks.getPeerName(peerId),
-          peerColor: this.callbacks.getPeerColor(peerId),
           files: msg.files,
           totalBytes: msg.totalBytes,
+          activeSink: null,
+          activeFileIndex: 0,
+          transferredBytes: 0,
+          startedAt: now,
+          lastTickAt: now,
+          lastTickBytes: 0,
+          ewmaSpeedBps: 0,
+          writeChain: Promise.resolve(),
+          cancelled: false,
         };
-        this.pendingIncomingOffers.set(msg.transferId, request);
-        this.callbacks.onIncomingRequest(request);
+        this.activeIncomingJobs.set(msg.transferId, job);
+
+        this.callbacks.onTransferUpsert({
+          id: msg.transferId,
+          peerId,
+          peerName,
+          direction: "incoming",
+          files: msg.files,
+          totalBytes: msg.totalBytes,
+          transferredBytes: 0,
+          currentFileIndex: 0,
+          speedBps: 0,
+          etaSeconds: 0,
+          status: "transferring",
+          startedAt: now,
+          connectionPath: this.getKnownPath(peerId),
+        });
+
+        void transferWakeLock.acquire();
         break;
       }
 
-      case "transfer-accept": {
-        const job = this.outgoingJobs.get(msg.transferId);
-        if (job && !job.started && !job.cancelled) {
-          job.started = true;
-          void this.streamOutgoingJob(job);
-        }
-        break;
-      }
-
+      case "transfer-accept":
       case "transfer-decline": {
-        const job = this.outgoingJobs.get(msg.transferId);
-        if (job) {
-          job.cancelled = true;
-          this.callbacks.onTransferUpdate(msg.transferId, {
-            status: "declined",
-            errorMessage: "Declined by recipient",
-          });
-          this.callbacks.onToast(
-            "info",
-            `${this.callbacks.getPeerName(peerId)} declined the transfer.`,
-          );
-        }
         break;
       }
 
@@ -997,10 +920,6 @@ export class WebRtcManager {
             errorMessage: "Cancelled by sender",
           });
         }
-        if (this.pendingIncomingOffers.has(msg.transferId)) {
-          this.pendingIncomingOffers.delete(msg.transferId);
-          this.callbacks.onIncomingRequest(null);
-        }
         break;
       }
 
@@ -1014,8 +933,6 @@ export class WebRtcManager {
             filename: msg.name,
             size: msg.size,
             mimeType: msg.mimeType,
-            targets: inJob.targets,
-            fileIndex: msg.fileIndex,
           });
         });
         this.callbacks.onTransferUpdate(msg.transferId, {
@@ -1120,10 +1037,13 @@ export class WebRtcManager {
     }
   }
 
-  private async streamOutgoingJob(job: OutgoingTransferJob): Promise<void> {
+  private async streamOutgoingJob(
+    job: OutgoingTransferJob,
+    initialTransport?: ActiveTransport,
+  ): Promise<void> {
     let transport: ActiveTransport;
     try {
-      transport = await this.ensureTransport(job.peerId);
+      transport = initialTransport ?? (await this.ensureTransport(job.peerId));
     } catch {
       this.callbacks.onTransferUpdate(job.transferId, {
         status: "failed",

@@ -207,7 +207,7 @@ export function RadarStage({
                 (t) =>
                   t.peerId === peer.id &&
                   (t.status === "transferring" ||
-                    t.status === "pending-acceptance" ||
+                    t.status === "connecting" ||
                     (t.completedAt && Date.now() - t.completedAt < 5000)),
               );
 

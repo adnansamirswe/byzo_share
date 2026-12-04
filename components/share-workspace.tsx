@@ -11,12 +11,11 @@ import type {
   SignalPayload,
 } from "@/lib/signaling-client/types";
 import type { WebRtcManager } from "@/lib/webrtc/manager";
-import { prepareSaveTargetsOnUserGesture } from "@/lib/webrtc/disk-writer";
+import { ensureStreamServiceWorker } from "@/lib/webrtc/disk-writer";
 import { useShareStore } from "@/store/use-share-store";
 import { RadarStage } from "@/components/radar/radar-stage";
 import { DragOverlay } from "@/components/radar/drag-overlay";
 import { TransferDock } from "@/components/transfers/transfer-dock";
-import { IncomingRequestSheet } from "@/components/transfers/incoming-request-sheet";
 import {
   TextShareDialog,
   ReceivedTextTray,
@@ -110,10 +109,6 @@ export function ShareWorkspace() {
                 triggerHaptic([40, 20, 40]);
               }
             },
-            onIncomingRequest: (req) => {
-              if (req) triggerHaptic([16, 28, 16]);
-              useShareStore.getState().setIncomingRequest(req);
-            },
             onTextReceived: (peerId, id, text) => {
               const peerName =
                 useShareStore
@@ -158,6 +153,7 @@ export function ShareWorkspace() {
     const identity = loadOrCreateIdentity();
     const store = useShareStore.getState();
     store.setSelf(identity);
+    void ensureStreamServiceWorker();
 
     const initialRoom = readInitialRoomFromUrl();
 
@@ -337,29 +333,6 @@ export function ShareWorkspace() {
     [],
   );
 
-  const handleAcceptIncoming = React.useCallback(
-    async (transferId: string) => {
-      const req = useShareStore.getState().incomingRequest;
-      if (!req || req.transferId !== transferId) return;
-
-      const targets = await prepareSaveTargetsOnUserGesture(
-        req.files.map((f) => ({ name: f.name, size: f.size })),
-      );
-      if (targets === "cancelled") {
-        // User cancelled the native folder/save picker; keep dialog open or decline cleanly
-        return;
-      }
-
-      const mgr = await getWebRtcManager();
-      await mgr.acceptIncomingTransfer(transferId, targets);
-    },
-    [getWebRtcManager],
-  );
-
-  const handleDeclineIncoming = React.useCallback((transferId: string) => {
-    webrtcRef.current?.declineIncomingTransfer(transferId);
-  }, []);
-
   const handleCancelTransfer = React.useCallback((transferId: string) => {
     webrtcRef.current?.cancelTransfer(transferId);
   }, []);
@@ -503,13 +476,6 @@ export function ShareWorkspace() {
       </div>
 
       {/* Modals & Sheets */}
-      <IncomingRequestSheet
-        onAccept={(id) => {
-          void handleAcceptIncoming(id);
-        }}
-        onDecline={handleDeclineIncoming}
-      />
-
       <TextShareDialog onSendText={handleSendText} />
 
       <RoomConnectDialog

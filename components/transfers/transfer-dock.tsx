@@ -73,13 +73,10 @@ function TransferCard({
         : 0;
 
   const isFailed =
-    transfer.status === "failed" ||
-    transfer.status === "declined" ||
-    transfer.status === "cancelled";
+    transfer.status === "failed" || transfer.status === "cancelled";
   const isCompleted = transfer.status === "completed";
   const isActive =
-    transfer.status === "transferring" ||
-    transfer.status === "pending-acceptance";
+    transfer.status === "transferring" || transfer.status === "connecting";
 
   return (
     <motion.article
@@ -138,8 +135,7 @@ function TransferCard({
             </div>
 
             <p className="mt-0.5 text-xs text-muted-foreground">
-              {transfer.status === "pending-acceptance" &&
-                "Waiting for recipient to accept..."}
+              {transfer.status === "connecting" && "Connecting..."}
               {transfer.status === "transferring" &&
                 `${formatBytes(transfer.transferredBytes)} of ${formatBytes(transfer.totalBytes)}`}
               {transfer.status === "completed" &&
@@ -193,23 +189,21 @@ function TransferCard({
 
       {/* Live progress bar & smooth tweened telemetry */}
       {(transfer.status === "transferring" ||
-        transfer.status === "pending-acceptance" ||
+        transfer.status === "connecting" ||
         isCompleted) && (
         <div className="mt-3 space-y-1.5">
           <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
             <motion.div
               className={cn(
                 "h-full rounded-full",
-                transfer.status === "pending-acceptance"
-                  ? "bg-relay/70"
+                transfer.status === "connecting"
+                  ? "bg-accent/55"
                   : "bg-accent",
               )}
               initial={{ width: "0%" }}
               animate={{
                 width:
-                  transfer.status === "pending-acceptance"
-                    ? "18%"
-                    : `${percent}%`,
+                  transfer.status === "connecting" ? "14%" : `${percent}%`,
               }}
               transition={{ duration: 0.2, ease: "easeOut" }}
             />
@@ -235,7 +229,7 @@ function TransferCard({
             ) : transfer.status === "completed" ? (
               <span className="text-accent">Saved</span>
             ) : (
-              <span>Pending</span>
+              <span>Connecting</span>
             )}
           </div>
         </div>

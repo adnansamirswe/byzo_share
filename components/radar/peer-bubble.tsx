@@ -55,11 +55,10 @@ export function PeerBubble({
         )
       : 0;
   const isTransferring = activeTransfer?.status === "transferring";
-  const isPending = activeTransfer?.status === "pending-acceptance";
+  const isPending = activeTransfer?.status === "connecting";
   const isCompleted = activeTransfer?.status === "completed";
   const isFailed =
     activeTransfer?.status === "failed" ||
-    activeTransfer?.status === "declined" ||
     activeTransfer?.status === "cancelled";
 
   const DeviceIcon =

@@ -16,10 +16,9 @@ export interface TransferFileItem {
 }
 
 export type TransferStatus =
-  | "pending-acceptance"
+  | "connecting"
   | "transferring"
   | "completed"
-  | "declined"
   | "failed"
   | "cancelled";
 
@@ -41,15 +40,6 @@ export interface TransferSession {
   connectionPath: ConnectionPath;
 }
 
-export interface IncomingTransferRequest {
-  transferId: string;
-  peerId: string;
-  peerName: string;
-  peerColor: string;
-  files: TransferFileItem[];
-  totalBytes: number;
-}
-
 export interface ReceivedTextItem {
   id: string;
   peerId: string;
@@ -66,7 +56,6 @@ interface ShareState {
   peerPaths: Record<string, ConnectionPath>;
   activeRoomCode: string | null;
   transfers: TransferSession[];
-  incomingRequest: IncomingTransferRequest | null;
   receivedTexts: ReceivedTextItem[];
   roomModalOpen: boolean;
   textTargetPeerId: string | null;
@@ -83,13 +72,9 @@ interface ShareState {
   setActiveRoomCode: (code: string | null) => void;
 
   upsertTransfer: (transfer: TransferSession) => void;
-  updateTransfer: (
-    id: string,
-    patch: Partial<TransferSession>,
-  ) => void;
+  updateTransfer: (id: string, patch: Partial<TransferSession>) => void;
   dismissTransfer: (id: string) => void;
 
-  setIncomingRequest: (req: IncomingTransferRequest | null) => void;
   addReceivedText: (item: ReceivedTextItem) => void;
   dismissReceivedText: (id: string) => void;
 
@@ -107,7 +92,6 @@ export const useShareStore = create<ShareState>((set) => ({
   peerPaths: {},
   activeRoomCode: null,
   transfers: [],
-  incomingRequest: null,
   receivedTexts: [],
   roomModalOpen: false,
   textTargetPeerId: null,
@@ -164,7 +148,6 @@ export const useShareStore = create<ShareState>((set) => ({
       transfers: state.transfers.filter((t) => t.id !== id),
     })),
 
-  setIncomingRequest: (incomingRequest) => set({ incomingRequest }),
   addReceivedText: (item) =>
     set((state) => ({
       receivedTexts: [item, ...state.receivedTexts].slice(0, 8),

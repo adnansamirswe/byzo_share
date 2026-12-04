@@ -1,44 +1,12 @@
 export interface FileStreamSink {
-  mode: "fsa" | "sw-stream" | "blob";
+  mode: "sw-stream" | "blob";
   write: (chunk: ArrayBuffer) => Promise<void>;
   close: () => Promise<void>;
   abort: () => Promise<void>;
 }
 
-interface FileSystemWritableLike {
-  write: (data: ArrayBuffer | Uint8Array) => Promise<void>;
-  close: () => Promise<void>;
-  abort?: () => Promise<void>;
-}
-
-interface FileSystemFileHandleLike {
-  createWritable: () => Promise<FileSystemWritableLike>;
-}
-
-interface FileSystemDirectoryHandleLike {
-  getFileHandle: (
-    name: string,
-    options?: { create?: boolean },
-  ) => Promise<FileSystemFileHandleLike>;
-}
-
-interface WindowWithFsAccess {
-  showSaveFilePicker?: (options?: {
-    suggestedName?: string;
-  }) => Promise<FileSystemFileHandleLike>;
-  showDirectoryPicker?: (options?: {
-    mode?: "read" | "readwrite";
-  }) => Promise<FileSystemDirectoryHandleLike>;
-}
-
 let swRegistrationPromise: Promise<ServiceWorkerRegistration | null> | null =
   null;
-
-export function supportsFileSystemAccess(): boolean {
-  if (typeof window === "undefined") return false;
-  const win = window as unknown as WindowWithFsAccess;
-  return typeof win.showSaveFilePicker === "function";
-}
 
 export async function ensureStreamServiceWorker(): Promise<ServiceWorker | null> {
   if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
@@ -58,51 +26,6 @@ export async function ensureStreamServiceWorker(): Promise<ServiceWorker | null>
   return ready?.active ?? reg.active ?? null;
 }
 
-export interface PreparedSaveTargets {
-  singleFileHandle?: FileSystemFileHandleLike;
-  directoryHandle?: FileSystemDirectoryHandleLike;
-}
-
-/**
- * Must be invoked directly inside the user click handler ("Accept") so browser
- * File System Access pickers receive a valid user activation gesture.
- */
-export async function prepareSaveTargetsOnUserGesture(
-  files: Array<{ name: string; size: number }>,
-): Promise<PreparedSaveTargets | "cancelled"> {
-  if (typeof window === "undefined") return {};
-  const win = window as unknown as WindowWithFsAccess;
-
-  // Prefer native disk picker for single large files or desktop browsers supporting FSA
-  if (files.length === 1 && typeof win.showSaveFilePicker === "function") {
-    try {
-      const handle = await win.showSaveFilePicker({
-        suggestedName: sanitizeFilename(files[0]?.name ?? "file"),
-      });
-      return { singleFileHandle: handle };
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return "cancelled";
-      }
-      return {};
-    }
-  }
-
-  if (files.length > 1 && typeof win.showDirectoryPicker === "function") {
-    try {
-      const dirHandle = await win.showDirectoryPicker({ mode: "readwrite" });
-      return { directoryHandle: dirHandle };
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") {
-        return "cancelled";
-      }
-      return {};
-    }
-  }
-
-  return {};
-}
-
 export function sanitizeFilename(name: string): string {
   const base = name
     .replace(/[/\\?%*:|"<>]/g, "_")
@@ -115,61 +38,10 @@ export async function createDiskSink(options: {
   filename: string;
   size: number;
   mimeType: string;
-  targets: PreparedSaveTargets;
-  fileIndex: number;
 }): Promise<FileStreamSink> {
   const safeName = sanitizeFilename(options.filename);
 
-  // 1. File System Access API direct-to-disk writable stream
-  if (options.fileIndex === 0 && options.targets.singleFileHandle) {
-    const writable = await options.targets.singleFileHandle.createWritable();
-    return {
-      mode: "fsa",
-      write: async (chunk) => {
-        await writable.write(chunk);
-      },
-      close: async () => {
-        await writable.close();
-      },
-      abort: async () => {
-        if (writable.abort) {
-          await writable.abort();
-        } else {
-          await writable.close();
-        }
-      },
-    };
-  }
-
-  if (options.targets.directoryHandle) {
-    try {
-      const fileHandle = await options.targets.directoryHandle.getFileHandle(
-        safeName,
-        { create: true },
-      );
-      const writable = await fileHandle.createWritable();
-      return {
-        mode: "fsa",
-        write: async (chunk) => {
-          await writable.write(chunk);
-        },
-        close: async () => {
-          await writable.close();
-        },
-        abort: async () => {
-          if (writable.abort) {
-            await writable.abort();
-          } else {
-            await writable.close();
-          }
-        },
-      };
-    } catch {
-      // Fall through to Service Worker stream
-    }
-  }
-
-  // 2. Self-hosted StreamSaver Service Worker stream fallback
+  // 1. Self-hosted StreamSaver Service Worker stream directly to disk
   const sw = await ensureStreamServiceWorker();
   if (sw) {
     try {
@@ -227,7 +99,7 @@ export async function createDiskSink(options: {
     }
   }
 
-  // 3. Universal Blob fallback
+  // 2. Universal Blob fallback
   const parts: ArrayBuffer[] = [];
   return {
     mode: "blob",
