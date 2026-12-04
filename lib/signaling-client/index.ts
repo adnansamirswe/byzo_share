@@ -1,0 +1,259 @@
+import type { DeviceIdentity } from "@/lib/device-identity";
+import type {
+  IncomingServerMessage,
+  PeerInfo,
+  SignalPayload,
+  SignalingConnectionState,
+} from "./types";
+
+export interface SignalingClientHandlers {
+  onConnectionState: (state: SignalingConnectionState) => void;
+  onWelcome: (peerId: string, roomCode: string | null, peers: PeerInfo[]) => void;
+  onPeerJoined: (peer: PeerInfo) => void;
+  onPeerUpdated: (peer: PeerInfo) => void;
+  onPeerLeft: (peerId: string) => void;
+  onRoomJoined: (roomCode: string, peers: PeerInfo[]) => void;
+  onRoomLeft: (peers: PeerInfo[]) => void;
+  onSignal: (fromPeerId: string, payload: SignalPayload) => void;
+  onError: (code: string, message: string) => void;
+}
+
+export function resolveSignalingUrl(): string {
+  const configured = process.env.NEXT_PUBLIC_SIGNALING_URL?.trim();
+  if (configured) return configured;
+
+  if (typeof window === "undefined") {
+    return "ws://localhost:8080/ws";
+  }
+
+  const isHttps = window.location.protocol === "https:";
+  const protocol = isHttps ? "wss:" : "ws:";
+  const hostname = window.location.hostname;
+  const port = window.location.port;
+
+  // In local dev (e.g. localhost:3000 or LAN IP:3000), connect to signaling on :8080
+  if (port === "3000" || hostname === "localhost" || hostname === "127.0.0.1") {
+    return `${protocol}//${hostname}:8080/ws`;
+  }
+
+  return `${protocol}//${window.location.host}/ws`;
+}
+
+export class SignalingClient {
+  private ws: WebSocket | null = null;
+  private handlers: SignalingClientHandlers;
+  private identity: DeviceIdentity;
+  private desiredRoomCode: string | null;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private intentionallyClosed = false;
+  private visibilityListener: (() => void) | null = null;
+
+  constructor(
+    identity: DeviceIdentity,
+    handlers: SignalingClientHandlers,
+    initialRoomCode: string | null = null,
+  ) {
+    this.identity = identity;
+    this.handlers = handlers;
+    this.desiredRoomCode = initialRoomCode;
+  }
+
+  connect(): void {
+    if (typeof window === "undefined") return;
+    this.intentionallyClosed = false;
+    this.setupVisibilityRecovery();
+    this.openSocket(false);
+  }
+
+  disconnect(): void {
+    this.intentionallyClosed = true;
+    this.clearTimers();
+    if (this.visibilityListener && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.visibilityListener);
+      this.visibilityListener = null;
+    }
+    if (this.ws) {
+      this.ws.onopen = null;
+      this.ws.onmessage = null;
+      this.ws.onclose = null;
+      this.ws.onerror = null;
+      this.ws.close();
+      this.ws = null;
+    }
+    this.handlers.onConnectionState("offline");
+  }
+
+  updateIdentity(identity: DeviceIdentity): void {
+    this.identity = identity;
+    this.send({
+      type: "update-profile",
+      displayName: identity.displayName,
+      avatarColor: identity.avatarColor,
+    });
+  }
+
+  createRoom(): void {
+    this.send({ type: "create-room" });
+  }
+
+  joinRoom(roomCode: string): void {
+    const clean = roomCode.replace(/\D/g, "").slice(0, 6);
+    if (clean.length !== 6) return;
+    this.desiredRoomCode = clean;
+    this.send({ type: "join-room", roomCode: clean });
+  }
+
+  leaveRoom(): void {
+    this.desiredRoomCode = null;
+    this.send({ type: "leave-room" });
+  }
+
+  sendSignal(to: string, payload: SignalPayload): void {
+    this.send({ type: "signal", to, payload });
+  }
+
+  private setupVisibilityRecovery(): void {
+    if (this.visibilityListener || typeof document === "undefined") return;
+    this.visibilityListener = () => {
+      if (document.visibilityState === "visible" && !this.intentionallyClosed) {
+        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+          this.reconnectAttempts = 0;
+          this.openSocket(true);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", this.visibilityListener);
+  }
+
+  private openSocket(isReconnect: boolean): void {
+    this.clearTimers();
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // Ignore
+      }
+      this.ws = null;
+    }
+
+    this.handlers.onConnectionState(isReconnect ? "reconnecting" : "connecting");
+
+    const url = resolveSignalingUrl();
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(url);
+    } catch {
+      this.scheduleReconnect();
+      return;
+    }
+
+    this.ws = ws;
+
+    ws.onopen = () => {
+      this.reconnectAttempts = 0;
+      this.send({
+        type: "hello",
+        displayName: this.identity.displayName,
+        avatarColor: this.identity.avatarColor,
+        deviceType: this.identity.deviceType,
+        osName: this.identity.osName,
+        browserName: this.identity.browserName,
+        ...(this.desiredRoomCode ? { roomCode: this.desiredRoomCode } : {}),
+      });
+
+      this.pingTimer = setInterval(() => {
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.send({ type: "ping" });
+        }
+      }, 20_000);
+    };
+
+    ws.onmessage = (event: MessageEvent) => {
+      if (typeof event.data !== "string") return;
+      let parsed: IncomingServerMessage;
+      try {
+        parsed = JSON.parse(event.data) as IncomingServerMessage;
+      } catch {
+        return;
+      }
+
+      switch (parsed.type) {
+        case "welcome":
+          this.desiredRoomCode = parsed.roomCode;
+          this.handlers.onConnectionState("online");
+          this.handlers.onWelcome(parsed.peerId, parsed.roomCode, parsed.peers);
+          break;
+        case "peers-sync":
+          this.desiredRoomCode = parsed.roomCode;
+          this.handlers.onRoomLeft(parsed.peers);
+          break;
+        case "peer-joined":
+          this.handlers.onPeerJoined(parsed.peer);
+          break;
+        case "peer-updated":
+          this.handlers.onPeerUpdated(parsed.peer);
+          break;
+        case "peer-left":
+          this.handlers.onPeerLeft(parsed.peerId);
+          break;
+        case "room-joined":
+          this.desiredRoomCode = parsed.roomCode;
+          this.handlers.onRoomJoined(parsed.roomCode, parsed.peers);
+          break;
+        case "room-left":
+          this.desiredRoomCode = null;
+          this.handlers.onRoomLeft(parsed.peers);
+          break;
+        case "signal":
+          this.handlers.onSignal(parsed.from, parsed.payload);
+          break;
+        case "error":
+          this.handlers.onError(parsed.code, parsed.message);
+          break;
+        case "pong":
+          break;
+      }
+    };
+
+    ws.onclose = () => {
+      this.clearTimers();
+      if (!this.intentionallyClosed) {
+        this.scheduleReconnect();
+      }
+    };
+
+    ws.onerror = () => {
+      // onclose fires right after onerror and schedules reconnect
+    };
+  }
+
+  private scheduleReconnect(): void {
+    if (this.intentionallyClosed) return;
+    this.handlers.onConnectionState("reconnecting");
+    this.reconnectAttempts += 1;
+    const baseDelay = Math.min(1000 * Math.pow(1.8, this.reconnectAttempts - 1), 10_000);
+    const jitter = Math.floor(Math.random() * 450);
+    this.reconnectTimer = setTimeout(() => {
+      this.openSocket(true);
+    }, baseDelay + jitter);
+  }
+
+  private send(payload: Record<string, unknown>): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(payload));
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+}

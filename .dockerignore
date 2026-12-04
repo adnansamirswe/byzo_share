@@ -1,0 +1,12 @@
+.git
+.gitignore
+.next
+node_modules
+signaling
+.env
+.env.*
+!.env.example
+*.log
+README.md
+DOKPLOY.md
+docker-compose.yml

@@ -1,0 +1,52 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-https://share.byzo.cc}
+        NEXT_PUBLIC_SIGNALING_URL: ${NEXT_PUBLIC_SIGNALING_URL:-wss://share.byzo.cc/ws}
+        NEXT_PUBLIC_STUN_URLS: ${NEXT_PUBLIC_STUN_URLS:-stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302}
+        NEXT_PUBLIC_TURN_URLS: ${NEXT_PUBLIC_TURN_URLS:-}
+        NEXT_PUBLIC_TURN_USERNAME: ${NEXT_PUBLIC_TURN_USERNAME:-}
+        NEXT_PUBLIC_TURN_CREDENTIAL: ${NEXT_PUBLIC_TURN_CREDENTIAL:-}
+    restart: unless-stopped
+    ports:
+      - "${WEB_PORT:-3000}:3000"
+    depends_on:
+      signaling:
+        condition: service_healthy
+
+  signaling:
+    build:
+      context: ./signaling
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      HOST: "0.0.0.0"
+      WS_PATH: ${WS_PATH:-/ws}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://share.byzo.cc}
+    ports:
+      - "${SIGNALING_PORT:-8080}:8080"
+
+  # Optional coturn TURN/STUN relay for peers behind strict symmetric NAT / corporate firewalls.
+  # Enable with: docker compose --profile turn up -d
+  coturn:
+    image: coturn/coturn:4.6-alpine
+    profiles: ["turn"]
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - "-n"
+      - "--log-file=stdout"
+      - "--min-port=49152"
+      - "--max-port=49252"
+      - "--lt-cred-mech"
+      - "--fingerprint"
+      - "--no-multicast-peers"
+      - "--no-cli"
+      - "--no-loopback-peers"
+      - "--realm=${TURN_REALM:-turn.share.byzo.cc}"
+      - "--user=${TURN_USER:-replace-turn-user}:${TURN_PASS:-replace-turn-password}"
+      - "--external-ip=${TURN_EXTERNAL_IP:-}"
