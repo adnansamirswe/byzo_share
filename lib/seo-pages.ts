@@ -16,6 +16,7 @@ export interface SeoPageConfig {
   title: string;
   metaTitle: string;
   description: string;
+  keywords: string[];
   eyebrow: string;
   headline: string;
   subheadline: string;
@@ -31,9 +32,15 @@ export const SEO_PAGES: Record<string, SeoPageConfig> = {
   "phone-to-pc-file-transfer": {
     slug: "phone-to-pc-file-transfer",
     title: "Phone to PC File Transfer",
-    metaTitle: "Phone to PC File Transfer Without Cables or Apps",
+    metaTitle: "Phone to PC File Transfer Over Wi-Fi — Free, No Cable or App",
     description:
-      "Transfer full-resolution photos, videos, and documents from your phone to your PC directly in the browser using WebRTC. No signup, no USB cable, no cloud storage.",
+      "Transfer full-resolution photos, videos, and documents from your phone to PC over Wi-Fi directly in the browser. No USB cable, no app install, no signup.",
+    keywords: [
+      "phone to pc file transfer",
+      "transfer files from phone to pc without cable",
+      "send photos from phone to laptop over wifi",
+      "wireless file transfer mobile to pc",
+    ],
     eyebrow: "Cross-Device Transfer",
     headline: "Move files from phone to PC in seconds, right in your browser.",
     subheadline:
@@ -97,9 +104,15 @@ export const SEO_PAGES: Record<string, SeoPageConfig> = {
   "iphone-to-windows": {
     slug: "iphone-to-windows",
     title: "iPhone to Windows File Transfer",
-    metaTitle: "Send Files from iPhone to Windows PC — No iTunes, No Cable",
+    metaTitle: "Transfer Photos & Files from iPhone to Windows PC Without iTunes",
     description:
-      "Send photos, 4K videos, and documents from iPhone Safari to Windows 10/11 over Wi-Fi using encrypted browser-to-browser WebRTC. No iCloud or iTunes needed.",
+      "Send original-quality photos, 4K videos, and files from iPhone Safari to Windows 11/10 over Wi-Fi. Free AirDrop alternative with no iTunes, iCloud, or cable.",
+    keywords: [
+      "iphone to windows file transfer",
+      "transfer photos from iphone to windows without itunes",
+      "send files from iphone to pc wirelessly",
+      "airdrop iphone to windows",
+    ],
     eyebrow: "iOS ↔ Windows",
     headline: "AirDrop-style transfer between iPhone and Windows.",
     subheadline:
@@ -163,9 +176,15 @@ export const SEO_PAGES: Record<string, SeoPageConfig> = {
   "android-to-mac": {
     slug: "android-to-mac",
     title: "Android to Mac File Transfer",
-    metaTitle: "Transfer Files from Android to Mac Wirelessly in Your Browser",
+    metaTitle: "Transfer Files from Android to Mac Wirelessly — No USB, Free",
     description:
-      "Send photos, APKs, videos, and folders from Android to macOS without Android File Transfer or USB cables. Fast encrypted WebRTC P2P sharing.",
+      "Move photos, videos, APKs, and documents from Android to MacBook or iMac over Wi-Fi in your browser. Faster and cleaner than Android File Transfer.",
+    keywords: [
+      "android to mac file transfer",
+      "send files from android to macbook wirelessly",
+      "android file transfer mac alternative",
+      "transfer photos android to mac wifi",
+    ],
     eyebrow: "Android ↔ macOS",
     headline: "Wireless Android to Mac file transfer that actually works.",
     subheadline:
@@ -229,9 +248,15 @@ export const SEO_PAGES: Record<string, SeoPageConfig> = {
   "send-large-files-free": {
     slug: "send-large-files-free",
     title: "Send Large Files Free",
-    metaTitle: "Send Large Files Free Over WebRTC — No Cloud Upload Limits",
+    metaTitle: "Send Large Files Free Online — No Size Limit, No Signup",
     description:
-      "Send multi-gigabyte videos, archives, and project backups peer-to-peer with zero file size caps. Streams 64KB chunks straight to disk with backpressure.",
+      "Send multi-gigabyte videos, ZIP archives, and folders directly browser-to-browser with zero file size caps, no cloud upload wait, and no account required.",
+    keywords: [
+      "send large files free",
+      "send large video files free no limit",
+      "free large file transfer no signup",
+      "p2p large file sharing browser",
+    ],
     eyebrow: "Zero Upload Caps",
     headline: "Send multi-gigabyte files without waiting for cloud uploads.",
     subheadline:
@@ -295,9 +320,15 @@ export const SEO_PAGES: Record<string, SeoPageConfig> = {
   "snapdrop-alternative": {
     slug: "snapdrop-alternative",
     title: "Modern Snapdrop Alternative",
-    metaTitle: "Open-Source Snapdrop Alternative With Room Codes & Disk Streaming",
+    metaTitle: "Best Open-Source Snapdrop & PairDrop Alternative (Free P2P)",
     description:
-      "Looking for a fast, reliable Snapdrop alternative? Byzo Share adds 6-digit room codes, QR pairing, disk streaming for large files, and Direct vs Relayed badges.",
+      "Open-source Snapdrop and PairDrop alternative with dual-stack Wi-Fi discovery, 6-digit room codes, QR pairing, multi-device sending, and encrypted relay fallback.",
+    keywords: [
+      "snapdrop alternative",
+      "pairdrop alternative",
+      "localdrop alternative",
+      "open source wifi file transfer",
+    ],
     eyebrow: "Open-Source P2P",
     headline: "A fast, open-source Snapdrop alternative built for modern browsers.",
     subheadline:
@@ -361,9 +392,15 @@ export const SEO_PAGES: Record<string, SeoPageConfig> = {
   "airdrop-for-windows": {
     slug: "airdrop-for-windows",
     title: "AirDrop for Windows",
-    metaTitle: "AirDrop for Windows — Instant Wireless File Sharing in Any Browser",
+    metaTitle: "AirDrop for Windows 11 & 10 — Free Wireless File Sharing",
     description:
-      "Get AirDrop-style nearby device radar on Windows 10 and Windows 11. Share files with iPhone, Android, Mac, and Linux directly in Chrome or Edge.",
+      "Get AirDrop-style nearby wireless file sharing on Windows 11 and Windows 10. Share files with iPhone, Android, Mac, and Linux directly in Chrome or Edge.",
+    keywords: [
+      "airdrop for windows",
+      "airdrop for windows 11",
+      "airdrop alternative for windows and iphone",
+      "nearby share windows to iphone",
+    ],
     eyebrow: "Windows Nearby Sharing",
     headline: "AirDrop-style wireless sharing on Windows, across every OS.",
     subheadline:
@@ -427,9 +464,14 @@ export const SEO_PAGES: Record<string, SeoPageConfig> = {
   "how-it-works": {
     slug: "how-it-works",
     title: "How Byzo Share Works",
-    metaTitle: "How Byzo Share Works — WebRTC Signaling, DTLS & Disk Streaming",
+    metaTitle: "How Browser-to-Browser WebRTC P2P File Sharing Works",
     description:
-      "Learn how Byzo Share discovers nearby devices via hashed public IP rooms, negotiates encrypted WebRTC DataChannels, and streams 64KB chunks straight to disk.",
+      "See how Byzo Share discovers nearby devices on Wi-Fi, negotiates DTLS-encrypted WebRTC DataChannels, and falls back to E2E-encrypted relay with zero server storage.",
+    keywords: [
+      "how webrtc file sharing works",
+      "p2p browser file transfer architecture",
+      "encrypted webrtc data channel file transfer",
+    ],
     eyebrow: "Technical Architecture",
     headline: "How peer-to-peer browser file transfer actually works.",
     subheadline:
@@ -493,9 +535,15 @@ export const SEO_PAGES: Record<string, SeoPageConfig> = {
   faq: {
     slug: "faq",
     title: "Frequently Asked Questions",
-    metaTitle: "FAQ — Privacy, Security, File Limits & Troubleshooting",
+    metaTitle: "FAQ — Wi-Fi File Transfer, Privacy, Large Files & Troubleshooting",
     description:
-      "Answers to common questions about Byzo Share: privacy, WebRTC encryption, Direct vs Relayed connections, large file transfers, and self-hosting.",
+      "Answers to common questions about Byzo Share: privacy, WebRTC encryption, Local Wi-Fi vs Via Internet transfers, multi-device sharing, and self-hosting.",
+    keywords: [
+      "byzo share faq",
+      "is webrtc file transfer safe",
+      "wifi file transfer troubleshooting",
+      "p2p file sharing privacy",
+    ],
     eyebrow: "Support & Clarity",
     headline: "Frequently asked questions about Byzo Share.",
     subheadline:
@@ -581,6 +629,7 @@ export function buildSeoMetadata(slug: keyof typeof SEO_PAGES): Metadata {
   return {
     title: page.metaTitle,
     description: page.description,
+    keywords: page.keywords,
     alternates: {
       canonical: `/${page.slug}`,
     },

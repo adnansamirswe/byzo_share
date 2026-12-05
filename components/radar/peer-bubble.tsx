@@ -156,7 +156,10 @@ export function PeerBubble({
           />
         )}
 
-        <div className="relative flex items-center justify-center">
+        <div
+          data-beam-node={`peer-${peer.id}`}
+          className="relative flex items-center justify-center"
+        >
           {/* Circular SVG transfer progress ring */}
           <svg
             width={RING_SIZE}

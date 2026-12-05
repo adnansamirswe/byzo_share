@@ -22,10 +22,7 @@ import {
   saveIdentity,
 } from "@/lib/device-identity";
 import { PeerBubble } from "@/components/radar/peer-bubble";
-import {
-  RadarBeams,
-  type ActiveRadarBeam,
-} from "@/components/radar/radar-beams";
+import { AnimatedBeam } from "@/components/ui/animated-beam";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -96,6 +93,7 @@ export function RadarStage({
     [],
   );
   const seenCompletedRef = React.useRef<Set<string>>(new Set());
+  const stageContainerRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
     const timers: Array<ReturnType<typeof setTimeout>> = [];
@@ -156,29 +154,20 @@ export function RadarStage({
 
   const isLoading = !self || (connectionState === "connecting" && peers.length === 0);
 
-  // Build active beams connecting center "You" <-> transferring peers
-  const activeBeams: ActiveRadarBeam[] = [];
-  for (let idx = 0; idx < peers.length; idx += 1) {
-    const peer = peers[idx];
-    if (!peer) continue;
-    const tx = transfers.find(
-      (t) =>
-        t.peerId === peer.id &&
-        (t.status === "transferring" ||
-          t.status === "connecting" ||
-          (t.status === "completed" && recentCompletedIds.includes(t.id))),
-    );
-    if (tx) {
-      const pos = getOrbitPosition(idx, peers.length);
-      activeBeams.push({
-        peerId: peer.id,
-        peerName: peer.displayName,
-        xPercent: 50 + pos.x,
-        yPercent: 50 + pos.y,
-        transfer: tx,
-      });
-    }
-  }
+  // Active transfers to render Magic UI AnimatedBeam connections between exact circle centers
+  const activeBeams = peers
+    .map((peer, idx) => {
+      const tx = transfers.find(
+        (t) =>
+          t.peerId === peer.id &&
+          (t.status === "transferring" ||
+            t.status === "connecting" ||
+            (t.status === "completed" && recentCompletedIds.includes(t.id))),
+      );
+      if (!tx) return null;
+      return { peer, idx, transfer: tx };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
 
   const liveIncoming = activeBeams.filter(
     (b) =>
@@ -195,11 +184,11 @@ export function RadarStage({
 
   const centerActivityLabel =
     liveIncoming.length === 1 && liveIncoming[0]
-      ? `Receiving from ${liveIncoming[0].peerName}`
+      ? `Receiving from ${liveIncoming[0].peer.displayName}`
       : liveIncoming.length > 1
         ? `Receiving from ${liveIncoming.length} devices`
         : liveOutgoing.length === 1 && liveOutgoing[0]
-          ? `Sending to ${liveOutgoing[0].peerName}`
+          ? `Sending to ${liveOutgoing[0].peer.displayName}`
           : liveOutgoing.length > 1
             ? `Sending to ${liveOutgoing.length} devices`
             : null;
@@ -210,7 +199,10 @@ export function RadarStage({
       className="relative flex w-full flex-col items-center justify-center"
     >
       {/* Fixed-height sonar stage prevents layout shift */}
-      <div className="relative flex h-[410px] w-full max-w-[640px] items-center justify-center sm:h-[460px]">
+      <div
+        ref={stageContainerRef}
+        className="relative flex h-[410px] w-full max-w-[640px] items-center justify-center sm:h-[460px]"
+      >
         {/* Calibrated sonar rings */}
         <div
           aria-hidden="true"
@@ -241,8 +233,31 @@ export function RadarStage({
           <div className="animate-sonar-ping-delayed absolute h-[145px] w-[145px] rounded-full border border-accent/30 sm:h-[172px] sm:w-[172px]" />
         </div>
 
-        {/* Animated directional transfer beams between center "You" and active peers */}
-        <RadarBeams beams={activeBeams} />
+        {/* Magic UI AnimatedBeam links connecting exact avatar circle centers */}
+        {activeBeams.map(({ peer, idx, transfer }) => {
+          const isOutgoing = transfer.direction === "outgoing";
+          const isRelayed =
+            transfer.connectionPath === "relayed" &&
+            transfer.status !== "completed";
+          const isConnecting = transfer.status === "connecting";
+
+          return (
+            <AnimatedBeam
+              key={peer.id}
+              containerRef={stageContainerRef}
+              fromNodeId={isOutgoing ? "self" : `peer-${peer.id}`}
+              toNodeId={isOutgoing ? `peer-${peer.id}` : "self"}
+              curvature={idx % 2 === 0 ? 22 : -22}
+              pathWidth={2}
+              pathColor="rgba(255, 255, 255, 0.14)"
+              gradientStartColor={isRelayed ? "#f5a623" : "#01cfbe"}
+              gradientStopColor={isRelayed ? "#fde68a" : "#8bf9ee"}
+              duration={isConnecting ? 2.4 : 1.4}
+              dashed={isConnecting}
+              className="z-10"
+            />
+          );
+        })}
 
         {/* Center "You" beacon */}
         <div className="relative z-20 flex flex-col items-center">
@@ -262,6 +277,7 @@ export function RadarStage({
               className="group relative flex cursor-pointer flex-col items-center focus-visible:rounded-2xl"
             >
               <span
+                data-beam-node="self"
                 className="relative flex h-[82px] w-[82px] flex-col items-center justify-center rounded-full border-[3px] border-background shadow-[0_0_0_2px_var(--accent),0_12px_36px_-8px_var(--accent-glow)]"
                 style={{
                   backgroundColor: self.avatarColor,

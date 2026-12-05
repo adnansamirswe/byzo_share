@@ -32,10 +32,11 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_CONFIG.url),
   title: {
-    default: `${SITE_CONFIG.name} — Instant P2P File Sharing in Your Browser`,
+    default: `${SITE_CONFIG.name} — Free P2P File Transfer Over Wi-Fi & Browser (No Signup)`,
     template: `%s | ${SITE_CONFIG.name}`,
   },
-  description: SITE_CONFIG.description,
+  description:
+    "Send files, photos, and videos directly from phone to PC, iPhone to Windows, or Android to Mac in your browser. Free, open-source AirDrop and Snapdrop alternative with no file size limits or cloud uploads.",
   applicationName: SITE_CONFIG.name,
   authors: [
     { name: SITE_CONFIG.developer.name, url: SITE_CONFIG.developer.url },
@@ -44,12 +45,18 @@ export const metadata: Metadata = {
   creator: SITE_CONFIG.developer.name,
   publisher: SITE_CONFIG.organization.name,
   keywords: [
-    "p2p file sharing",
-    "webrtc file transfer",
+    "share files over wifi",
+    "send files phone to pc without cable",
     "airdrop for windows",
     "snapdrop alternative",
-    "send files phone to pc",
-    "browser file sharing",
+    "pairdrop alternative",
+    "transfer photos iphone to windows",
+    "android to mac file transfer wirelessly",
+    "send large files free no signup",
+    "p2p file sharing browser",
+    "webrtc file transfer",
+    "local wifi file transfer",
+    "open source file sharing",
     "byzo share",
   ],
   alternates: {
@@ -60,17 +67,25 @@ export const metadata: Metadata = {
     locale: "en_US",
     url: SITE_CONFIG.url,
     siteName: SITE_CONFIG.name,
-    title: `${SITE_CONFIG.name} — Instant P2P File Sharing in Your Browser`,
-    description: SITE_CONFIG.description,
+    title: `${SITE_CONFIG.name} — Free P2P File Transfer Over Wi-Fi & Browser`,
+    description:
+      "Send files, photos, and videos directly between phone and PC in your browser. No signup, no cable, no file size limit.",
   },
   twitter: {
     card: "summary_large_image",
-    title: `${SITE_CONFIG.name} — Instant P2P File Sharing`,
-    description: SITE_CONFIG.description,
+    title: `${SITE_CONFIG.name} — Free P2P File Transfer in Your Browser`,
+    description:
+      "Send files directly from phone to PC, iPhone to Windows, or Android to Mac with no signup or cloud uploads.",
   },
   robots: {
     index: true,
     follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      "max-image-preview": "large",
+      "max-snippet": -1,
+    },
   },
 };
 
