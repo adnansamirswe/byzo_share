@@ -42,6 +42,8 @@ export function resolveSignalingUrl(): string {
 }
 
 const CLIENT_ID_STORAGE_KEY = "byzo-share-tab-client-id";
+const PING_INTERVAL_MS = 20_000;
+const PONG_TIMEOUT_MS = 3_500;
 
 function getOrCreateTabClientId(): string | undefined {
   if (typeof window === "undefined") return undefined;
@@ -69,8 +71,11 @@ export class SignalingClient {
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private intentionallyClosed = false;
   private visibilityListener: (() => void) | null = null;
+  private onlineListener: (() => void) | null = null;
+  private pageShowListener: ((e: PageTransitionEvent) => void) | null = null;
 
   constructor(
     identity: DeviceIdentity,
@@ -85,25 +90,15 @@ export class SignalingClient {
   connect(): void {
     if (typeof window === "undefined") return;
     this.intentionallyClosed = false;
-    this.setupVisibilityRecovery();
+    this.setupLifecycleRecovery();
     this.openSocket(false);
   }
 
   disconnect(): void {
     this.intentionallyClosed = true;
     this.clearTimers();
-    if (this.visibilityListener && typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", this.visibilityListener);
-      this.visibilityListener = null;
-    }
-    if (this.ws) {
-      this.ws.onopen = null;
-      this.ws.onmessage = null;
-      this.ws.onclose = null;
-      this.ws.onerror = null;
-      this.ws.close();
-      this.ws = null;
-    }
+    this.teardownLifecycleRecovery();
+    this.closeCurrentSocket();
     this.handlers.onConnectionState("offline");
   }
 
@@ -149,29 +144,100 @@ export class SignalingClient {
     this.send({ type: "relay", to, payload });
   }
 
-  private setupVisibilityRecovery(): void {
+  private setupLifecycleRecovery(): void {
     if (this.visibilityListener || typeof document === "undefined") return;
-    this.visibilityListener = () => {
-      if (document.visibilityState === "visible" && !this.intentionallyClosed) {
-        if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-          this.reconnectAttempts = 0;
-          this.openSocket(true);
-        }
+
+    const verifyOrReconnect = () => {
+      if (this.intentionallyClosed) return;
+      if (document.visibilityState !== "visible") return;
+
+      if (!this.ws) {
+        this.reconnectAttempts = 0;
+        this.openSocket(true);
+        return;
+      }
+
+      if (this.ws.readyState === WebSocket.CONNECTING) {
+        // Already connecting; avoid tearing down in-flight handshake
+        return;
+      }
+
+      if (this.ws.readyState !== WebSocket.OPEN) {
+        this.reconnectAttempts = 0;
+        this.openSocket(true);
+        return;
+      }
+
+      // Mobile browsers often leave a dead TCP socket in readyState === OPEN after screen wake.
+      // Probe immediately with a ping and force reconnect if no pong returns within 3.5s.
+      this.sendPingWithWatchdog();
+    };
+
+    this.visibilityListener = verifyOrReconnect;
+    this.onlineListener = () => {
+      if (!this.intentionallyClosed) {
+        this.reconnectAttempts = 0;
+        this.openSocket(true);
       }
     };
+    this.pageShowListener = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        verifyOrReconnect();
+      }
+    };
+
     document.addEventListener("visibilitychange", this.visibilityListener);
+    window.addEventListener("online", this.onlineListener);
+    window.addEventListener("pageshow", this.pageShowListener);
+  }
+
+  private teardownLifecycleRecovery(): void {
+    if (this.visibilityListener && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.visibilityListener);
+      this.visibilityListener = null;
+    }
+    if (this.onlineListener && typeof window !== "undefined") {
+      window.removeEventListener("online", this.onlineListener);
+      this.onlineListener = null;
+    }
+    if (this.pageShowListener && typeof window !== "undefined") {
+      window.removeEventListener("pageshow", this.pageShowListener);
+      this.pageShowListener = null;
+    }
+  }
+
+  private closeCurrentSocket(): void {
+    const oldWs = this.ws;
+    this.ws = null;
+    if (!oldWs) return;
+    // Detach handlers BEFORE closing so a stale socket's late onclose never triggers a reconnect loop
+    oldWs.onopen = null;
+    oldWs.onmessage = null;
+    oldWs.onclose = null;
+    oldWs.onerror = null;
+    try {
+      oldWs.close();
+    } catch {
+      // Ignore close errors
+    }
+  }
+
+  private sendPingWithWatchdog(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.clearPongTimer();
+    const activeWs = this.ws;
+    this.send({ type: "ping" });
+    this.pongTimer = setTimeout(() => {
+      if (this.ws === activeWs && !this.intentionallyClosed) {
+        this.reconnectAttempts = 0;
+        this.openSocket(true);
+      }
+    }, PONG_TIMEOUT_MS);
   }
 
   private openSocket(isReconnect: boolean): void {
     this.clearTimers();
-    if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        // Ignore
-      }
-      this.ws = null;
-    }
+    this.closeCurrentSocket();
 
     this.handlers.onConnectionState(isReconnect ? "reconnecting" : "connecting");
 
@@ -187,6 +253,7 @@ export class SignalingClient {
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.reconnectAttempts = 0;
       const clientId = getOrCreateTabClientId();
       this.send({
@@ -202,13 +269,15 @@ export class SignalingClient {
       });
 
       this.pingTimer = setInterval(() => {
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-          this.send({ type: "ping" });
+        if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+          this.sendPingWithWatchdog();
         }
-      }, 20_000);
+      }, PING_INTERVAL_MS);
     };
 
     ws.onmessage = (event: MessageEvent) => {
+      if (this.ws !== ws) return;
+      this.clearPongTimer();
       if (typeof event.data !== "string") return;
       let parsed: IncomingServerMessage;
       try {
@@ -259,6 +328,9 @@ export class SignalingClient {
     };
 
     ws.onclose = () => {
+      // Ignore close events from any superseded socket
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.clearTimers();
       if (!this.intentionallyClosed) {
         this.scheduleReconnect();
@@ -266,17 +338,19 @@ export class SignalingClient {
     };
 
     ws.onerror = () => {
-      // onclose fires right after onerror and schedules reconnect
+      // onclose fires right after onerror and schedules reconnect if active
     };
   }
 
   private scheduleReconnect(): void {
     if (this.intentionallyClosed) return;
+    if (this.reconnectTimer) return;
     this.handlers.onConnectionState("reconnecting");
     this.reconnectAttempts += 1;
     const baseDelay = Math.min(1000 * Math.pow(1.8, this.reconnectAttempts - 1), 10_000);
     const jitter = Math.floor(Math.random() * 450);
     this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
       this.openSocket(true);
     }, baseDelay + jitter);
   }
@@ -287,7 +361,15 @@ export class SignalingClient {
     }
   }
 
+  private clearPongTimer(): void {
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
   private clearTimers(): void {
+    this.clearPongTimer();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;

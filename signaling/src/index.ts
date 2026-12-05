@@ -434,11 +434,23 @@ wss.on("connection", (ws: WebSocket, _req: http.IncomingMessage, ipHash: string)
     }
 
     if (msg.type === "hello") {
-      // Allow reconnecting tabs to reclaim their previous peer ID if not held by an active live socket
+      // Allow a reconnecting tab (same IP hash or closed prior socket) to cleanly replace its previous session
       if (msg.clientId && msg.clientId !== session.id) {
         const existing = clients.get(msg.clientId);
-        if (!existing || existing.ws.readyState !== WebSocket.OPEN) {
-          if (existing) cleanupSession(existing);
+        const canReclaim =
+          !existing ||
+          existing.ws.readyState !== WebSocket.OPEN ||
+          existing.ipHash === session.ipHash;
+        if (canReclaim) {
+          if (existing) {
+            const oldWs = existing.ws;
+            cleanupSession(existing);
+            try {
+              oldWs.terminate();
+            } catch {
+              // Ignore
+            }
+          }
           clients.delete(session.id);
           for (const key of session.nearbyKeys) {
             removeFromRoom(nearbyRooms, key, session.id);
