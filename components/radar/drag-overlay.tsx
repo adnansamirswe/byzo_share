@@ -6,14 +6,26 @@ import { UploadCloud } from "lucide-react";
 interface DragOverlayProps {
   visible: boolean;
   peerCount: number;
+  selectedCount: number;
   hoveredPeerName: string | null;
 }
 
 export function DragOverlay({
   visible,
   peerCount,
+  selectedCount,
   hoveredPeerName,
 }: DragOverlayProps) {
+  const dropHint = hoveredPeerName
+    ? `Release to send to ${hoveredPeerName}`
+    : selectedCount > 0
+      ? `Release to send to ${selectedCount} selected ${selectedCount === 1 ? "device" : "devices"}`
+      : peerCount === 1
+        ? "Release to send directly"
+        : peerCount > 1
+          ? `Release to send to all ${peerCount} devices, or drop on one avatar`
+          : "Drop files once another device joins your radar";
+
   return (
     <AnimatePresence>
       {visible && (
@@ -47,13 +59,7 @@ export function DragOverlay({
 
             <div className="absolute bottom-8 left-1/2 flex -translate-x-1/2 items-center gap-2.5 rounded-full border border-accent/40 bg-surface-elevated/95 px-5 py-2.5 text-sm font-medium text-foreground shadow-[var(--shadow-floating)]">
               <UploadCloud className="h-4 w-4 text-accent" />
-              <span>
-                {hoveredPeerName
-                  ? `Release to send to ${hoveredPeerName}`
-                  : peerCount > 0
-                    ? "Drop onto a device bubble to send directly"
-                    : "Drop files once another device joins your radar"}
-              </span>
+              <span>{dropHint}</span>
             </div>
           </div>
         </motion.div>

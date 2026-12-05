@@ -9,6 +9,9 @@ import {
   Smartphone,
   Laptop,
   Tablet,
+  Send,
+  CheckSquare,
+  MessageSquareText,
 } from "lucide-react";
 import { useShareStore } from "@/store/use-share-store";
 import type { PeerInfo } from "@/lib/signaling-client/types";
@@ -19,6 +22,10 @@ import {
   saveIdentity,
 } from "@/lib/device-identity";
 import { PeerBubble } from "@/components/radar/peer-bubble";
+import {
+  RadarBeams,
+  type ActiveRadarBeam,
+} from "@/components/radar/radar-beams";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -31,8 +38,9 @@ import { cn, triggerHaptic } from "@/lib/utils";
 
 interface RadarStageProps {
   onSelectFilesForPeer: (peer: PeerInfo) => void;
+  onSelectFilesForPeers: (peerIds: string[]) => void;
   onDropFilesOnPeer: (peer: PeerInfo, files: File[]) => void;
-  onOpenTextForPeer: (peer: PeerInfo) => void;
+  onOpenTextForPeers: (peerIds: string[]) => void;
   onIdentityChange: (displayName: string, avatarColor: string) => void;
 }
 
@@ -63,8 +71,9 @@ function getOrbitPosition(index: number, total: number): { x: number; y: number 
 
 export function RadarStage({
   onSelectFilesForPeer,
+  onSelectFilesForPeers,
   onDropFilesOnPeer,
-  onOpenTextForPeer,
+  onOpenTextForPeers,
   onIdentityChange,
 }: RadarStageProps) {
   const self = useShareStore((s) => s.self);
@@ -72,12 +81,46 @@ export function RadarStage({
   const peers = useShareStore((s) => s.peers);
   const peerPaths = useShareStore((s) => s.peerPaths);
   const transfers = useShareStore((s) => s.transfers);
+  const selectionMode = useShareStore((s) => s.selectionMode);
+  const selectedPeerIds = useShareStore((s) => s.selectedPeerIds);
+  const setSelectionMode = useShareStore((s) => s.setSelectionMode);
+  const togglePeerSelected = useShareStore((s) => s.togglePeerSelected);
+  const selectAllPeers = useShareStore((s) => s.selectAllPeers);
   const dragOverPeerId = useShareStore((s) => s.dragOverPeerId);
   const setDragOverPeerId = useShareStore((s) => s.setDragOverPeerId);
 
   const [editOpen, setEditOpen] = React.useState(false);
   const [draftName, setDraftName] = React.useState("");
   const [draftColor, setDraftColor] = React.useState<string>(AVATAR_COLORS[0]);
+  const [recentCompletedIds, setRecentCompletedIds] = React.useState<string[]>(
+    [],
+  );
+  const seenCompletedRef = React.useRef<Set<string>>(new Set());
+
+  React.useEffect(() => {
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
+    for (const tx of transfers) {
+      if (tx.status === "completed" && !seenCompletedRef.current.has(tx.id)) {
+        seenCompletedRef.current.add(tx.id);
+        const id = tx.id;
+        timers.push(
+          setTimeout(() => {
+            setRecentCompletedIds((prev) =>
+              prev.includes(id) ? prev : [...prev, id],
+            );
+          }, 0),
+        );
+        timers.push(
+          setTimeout(() => {
+            setRecentCompletedIds((prev) => prev.filter((item) => item !== id));
+          }, 2800),
+        );
+      }
+    }
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+    };
+  }, [transfers]);
 
   const openEdit = () => {
     if (!self) return;
@@ -112,6 +155,54 @@ export function RadarStage({
         : Laptop;
 
   const isLoading = !self || (connectionState === "connecting" && peers.length === 0);
+
+  // Build active beams connecting center "You" <-> transferring peers
+  const activeBeams: ActiveRadarBeam[] = [];
+  for (let idx = 0; idx < peers.length; idx += 1) {
+    const peer = peers[idx];
+    if (!peer) continue;
+    const tx = transfers.find(
+      (t) =>
+        t.peerId === peer.id &&
+        (t.status === "transferring" ||
+          t.status === "connecting" ||
+          (t.status === "completed" && recentCompletedIds.includes(t.id))),
+    );
+    if (tx) {
+      const pos = getOrbitPosition(idx, peers.length);
+      activeBeams.push({
+        peerId: peer.id,
+        peerName: peer.displayName,
+        xPercent: 50 + pos.x,
+        yPercent: 50 + pos.y,
+        transfer: tx,
+      });
+    }
+  }
+
+  const liveIncoming = activeBeams.filter(
+    (b) =>
+      b.transfer.direction === "incoming" &&
+      (b.transfer.status === "transferring" ||
+        b.transfer.status === "connecting"),
+  );
+  const liveOutgoing = activeBeams.filter(
+    (b) =>
+      b.transfer.direction === "outgoing" &&
+      (b.transfer.status === "transferring" ||
+        b.transfer.status === "connecting"),
+  );
+
+  const centerActivityLabel =
+    liveIncoming.length === 1 && liveIncoming[0]
+      ? `Receiving from ${liveIncoming[0].peerName}`
+      : liveIncoming.length > 1
+        ? `Receiving from ${liveIncoming.length} devices`
+        : liveOutgoing.length === 1 && liveOutgoing[0]
+          ? `Sending to ${liveOutgoing[0].peerName}`
+          : liveOutgoing.length > 1
+            ? `Sending to ${liveOutgoing.length} devices`
+            : null;
 
   return (
     <section
@@ -149,6 +240,9 @@ export function RadarStage({
           <div className="animate-sonar-ping absolute h-[145px] w-[145px] rounded-full border border-accent/40 sm:h-[172px] sm:w-[172px]" />
           <div className="animate-sonar-ping-delayed absolute h-[145px] w-[145px] rounded-full border border-accent/30 sm:h-[172px] sm:w-[172px]" />
         </div>
+
+        {/* Animated directional transfer beams between center "You" and active peers */}
+        <RadarBeams beams={activeBeams} />
 
         {/* Center "You" beacon */}
         <div className="relative z-20 flex flex-col items-center">
@@ -194,6 +288,21 @@ export function RadarStage({
               <span className="mt-1 text-[11px] text-muted-foreground">
                 {self.osName} &middot; {self.browserName}
               </span>
+
+              <AnimatePresence>
+                {centerActivityLabel && (
+                  <motion.span
+                    initial={{ opacity: 0, y: 4, scale: 0.94 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: -2, scale: 0.94 }}
+                    transition={{ type: "spring", stiffness: 380, damping: 28 }}
+                    className="mt-1.5 inline-flex items-center gap-1.5 rounded-full border border-accent/40 bg-accent-soft px-2.5 py-0.5 text-[11px] font-medium text-accent shadow-sm backdrop-blur-md"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-accent animate-pulse motion-reduce:animate-none" />
+                    {centerActivityLabel}
+                  </motion.span>
+                )}
+              </AnimatePresence>
             </motion.button>
           )}
         </div>
@@ -208,7 +317,7 @@ export function RadarStage({
                   t.peerId === peer.id &&
                   (t.status === "transferring" ||
                     t.status === "connecting" ||
-                    (t.completedAt && Date.now() - t.completedAt < 5000)),
+                    recentCompletedIds.includes(t.id)),
               );
 
               return (
@@ -226,9 +335,12 @@ export function RadarStage({
                     connectionPath={peerPaths[peer.id] ?? "unknown"}
                     activeTransfer={latestTransfer}
                     isDragOver={dragOverPeerId === peer.id}
+                    selectionMode={selectionMode}
+                    isSelected={selectedPeerIds.includes(peer.id)}
+                    onToggleSelect={togglePeerSelected}
                     onSelectFiles={onSelectFilesForPeer}
                     onDropFiles={onDropFilesOnPeer}
-                    onOpenText={onOpenTextForPeer}
+                    onOpenText={(p) => onOpenTextForPeers([p.id])}
                     onDragHoverChange={setDragOverPeerId}
                   />
                 </div>
@@ -238,8 +350,113 @@ export function RadarStage({
         </div>
       </div>
 
+      {/* Multi-device broadcast & selection controls when 2+ peers are visible */}
+      {peers.length >= 2 && (
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-2 px-4">
+          {selectionMode ? (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                disabled={selectedPeerIds.length === 0}
+                onClick={() => {
+                  triggerHaptic(12);
+                  onSelectFilesForPeers(selectedPeerIds);
+                }}
+                className="rounded-full px-4"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Send Files ({selectedPeerIds.length})
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={selectedPeerIds.length === 0}
+                onClick={() => {
+                  triggerHaptic(10);
+                  onOpenTextForPeers(selectedPeerIds);
+                }}
+                className="rounded-full"
+              >
+                <MessageSquareText className="h-3.5 w-3.5" />
+                Send Text ({selectedPeerIds.length})
+              </Button>
+              {selectedPeerIds.length < peers.length && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    triggerHaptic(10);
+                    selectAllPeers();
+                  }}
+                  className="rounded-full"
+                >
+                  Select All
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  triggerHaptic(10);
+                  setSelectionMode(false);
+                }}
+                className="rounded-full text-muted-foreground"
+              >
+                Done
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  triggerHaptic(12);
+                  onSelectFilesForPeers(peers.map((p) => p.id));
+                }}
+                className="rounded-full px-4"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Send to All ({peers.length})
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  triggerHaptic(10);
+                  setSelectionMode(true);
+                }}
+                className="rounded-full"
+              >
+                <CheckSquare className="h-3.5 w-3.5 text-accent" />
+                Select Devices
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  triggerHaptic(10);
+                  onOpenTextForPeers(peers.map((p) => p.id));
+                }}
+                aria-label={`Send text to all ${peers.length} devices`}
+                className="rounded-full"
+              >
+                <MessageSquareText className="h-3.5 w-3.5" />
+                Text All
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Empty state / quick hint below radar */}
-      <div className="mt-1 min-h-[44px] w-full max-w-md px-4 text-center">
+      <div className="mt-2 min-h-[44px] w-full max-w-md px-4 text-center">
         <AnimatePresence mode="wait">
           {peers.length === 0 ? (
             <motion.p
@@ -266,8 +483,9 @@ export function RadarStage({
               transition={{ duration: 0.18 }}
               className="text-sm text-muted-foreground"
             >
-              Tap any device to pick files, drag and drop directly onto an
-              avatar, or click the message icon to share clipboard text.
+              {selectionMode
+                ? "Tap devices on the radar to select multiple recipients."
+                : "Tap any device to send files, drag and drop anywhere, or share with multiple devices at once."}
             </motion.p>
           )}
         </AnimatePresence>

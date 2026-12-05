@@ -1,7 +1,12 @@
 import http from "node:http";
 import { randomBytes, randomInt } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
-import { extractClientIp, hashNearbyKey } from "./ip.js";
+import {
+  extractClientIp,
+  hashNearbyKey,
+  isPublicIpv4,
+  normalizeIp,
+} from "./ip.js";
 import {
   ClientMessageSchema,
   type DeviceType,
@@ -27,7 +32,7 @@ interface ClientSession {
   id: string;
   ws: WebSocket;
   ipHash: string;
-  nearbyKey: string;
+  nearbyKeys: Set<string>;
   roomCode: string | null;
   displayName: string;
   avatarColor: string;
@@ -84,8 +89,9 @@ function toPublicPeer(session: ClientSession, via: "nearby" | "room"): PublicPee
 function getVisiblePeers(session: ClientSession): PublicPeerInfo[] {
   const result = new Map<string, PublicPeerInfo>();
 
-  const nearbySet = nearbyRooms.get(session.nearbyKey);
-  if (nearbySet) {
+  for (const key of session.nearbyKeys) {
+    const nearbySet = nearbyRooms.get(key);
+    if (!nearbySet) continue;
     for (const peerId of nearbySet) {
       if (peerId === session.id) continue;
       const peer = clients.get(peerId);
@@ -111,10 +117,27 @@ function getVisiblePeers(session: ClientSession): PublicPeerInfo[] {
   return Array.from(result.values());
 }
 
+function sharesNearby(a: ClientSession, b: ClientSession): boolean {
+  for (const key of a.nearbyKeys) {
+    if (b.nearbyKeys.has(key)) return true;
+  }
+  return false;
+}
+
 function sharesRoom(a: ClientSession, b: ClientSession): boolean {
-  if (a.nearbyKey === b.nearbyKey) return true;
+  if (sharesNearby(a, b)) return true;
   if (a.roomCode && b.roomCode && a.roomCode === b.roomCode) return true;
   return false;
+}
+
+function attachPublicIpv4Key(session: ClientSession, publicIpv4: string): boolean {
+  if (!isPublicIpv4(publicIpv4)) return false;
+  const normalized = normalizeIp(publicIpv4);
+  const key = `nearby:${hashNearbyKey(normalized)}`;
+  if (session.nearbyKeys.has(key)) return false;
+  session.nearbyKeys.add(key);
+  addToRoom(nearbyRooms, key, session.id);
+  return true;
 }
 
 function generateRoomCode(): string {
@@ -146,8 +169,9 @@ function notifyPeersOfJoin(session: ClientSession, scope: "all" | "room"): void 
   }
 
   if (scope === "all") {
-    const nearbySet = nearbyRooms.get(session.nearbyKey);
-    if (nearbySet) {
+    for (const key of session.nearbyKeys) {
+      const nearbySet = nearbyRooms.get(key);
+      if (!nearbySet) continue;
       for (const peerId of nearbySet) {
         if (peerId === session.id || notified.has(peerId)) continue;
         const peer = clients.get(peerId);
@@ -156,6 +180,7 @@ function notifyPeersOfJoin(session: ClientSession, scope: "all" | "room"): void 
             type: "peer-joined",
             peer: toPublicPeer(session, "nearby"),
           });
+          notified.add(peerId);
         }
       }
     }
@@ -182,8 +207,9 @@ function notifyPeersOfUpdate(session: ClientSession): void {
     }
   }
 
-  const nearbySet = nearbyRooms.get(session.nearbyKey);
-  if (nearbySet) {
+  for (const key of session.nearbyKeys) {
+    const nearbySet = nearbyRooms.get(key);
+    if (!nearbySet) continue;
     for (const peerId of nearbySet) {
       if (peerId === session.id || notified.has(peerId)) continue;
       const peer = clients.get(peerId);
@@ -192,6 +218,7 @@ function notifyPeersOfUpdate(session: ClientSession): void {
           type: "peer-updated",
           peer: toPublicPeer(session, "nearby"),
         });
+        notified.add(peerId);
       }
     }
   }
@@ -210,7 +237,7 @@ function leaveManualRoom(session: ClientSession): void {
       if (peerId === session.id) continue;
       const peer = clients.get(peerId);
       if (!peer || !peer.initialized) continue;
-      if (peer.nearbyKey === session.nearbyKey) {
+      if (sharesNearby(peer, session)) {
         sendJson(peer.ws, {
           type: "peer-updated",
           peer: toPublicPeer(session, "nearby"),
@@ -229,11 +256,14 @@ function cleanupSession(session: ClientSession): void {
   if (!clients.has(session.id)) return;
 
   const recipients = new Set<string>();
-  const nearbySet = nearbyRooms.get(session.nearbyKey);
-  if (nearbySet) {
-    for (const id of nearbySet) {
-      if (id !== session.id) recipients.add(id);
+  for (const key of session.nearbyKeys) {
+    const nearbySet = nearbyRooms.get(key);
+    if (nearbySet) {
+      for (const id of nearbySet) {
+        if (id !== session.id) recipients.add(id);
+      }
     }
+    removeFromRoom(nearbyRooms, key, session.id);
   }
   if (session.roomCode) {
     const roomSet = manualRooms.get(session.roomCode);
@@ -244,7 +274,6 @@ function cleanupSession(session: ClientSession): void {
     }
     removeFromRoom(manualRooms, session.roomCode, session.id);
   }
-  removeFromRoom(nearbyRooms, session.nearbyKey, session.id);
   clients.delete(session.id);
 
   const count = connectionsByIp.get(session.ipHash) ?? 1;
@@ -336,11 +365,12 @@ server.on("upgrade", (req, socket, head) => {
 
 wss.on("connection", (ws: WebSocket, _req: http.IncomingMessage, ipHash: string) => {
   const id = randomBytes(12).toString("base64url");
+  const primaryNearbyKey = `nearby:${ipHash}`;
   const session: ClientSession = {
     id,
     ws,
     ipHash,
-    nearbyKey: `nearby:${ipHash}`,
+    nearbyKeys: new Set([primaryNearbyKey]),
     roomCode: null,
     displayName: "Device",
     avatarColor: "#01cfbe",
@@ -355,7 +385,7 @@ wss.on("connection", (ws: WebSocket, _req: http.IncomingMessage, ipHash: string)
 
   clients.set(id, session);
   connectionsByIp.set(ipHash, (connectionsByIp.get(ipHash) ?? 0) + 1);
-  addToRoom(nearbyRooms, session.nearbyKey, id);
+  addToRoom(nearbyRooms, primaryNearbyKey, id);
 
   ws.on("pong", () => {
     session.alive = true;
@@ -410,10 +440,14 @@ wss.on("connection", (ws: WebSocket, _req: http.IncomingMessage, ipHash: string)
         if (!existing || existing.ws.readyState !== WebSocket.OPEN) {
           if (existing) cleanupSession(existing);
           clients.delete(session.id);
-          removeFromRoom(nearbyRooms, session.nearbyKey, session.id);
+          for (const key of session.nearbyKeys) {
+            removeFromRoom(nearbyRooms, key, session.id);
+          }
           session.id = msg.clientId;
           clients.set(session.id, session);
-          addToRoom(nearbyRooms, session.nearbyKey, session.id);
+          for (const key of session.nearbyKeys) {
+            addToRoom(nearbyRooms, key, session.id);
+          }
         }
       }
 
@@ -423,6 +457,10 @@ wss.on("connection", (ws: WebSocket, _req: http.IncomingMessage, ipHash: string)
       session.osName = msg.osName;
       session.browserName = msg.browserName;
       session.initialized = true;
+
+      if (msg.publicIpv4) {
+        attachPublicIpv4Key(session, msg.publicIpv4);
+      }
 
       if (msg.roomCode) {
         if (session.roomCode && session.roomCode !== msg.roomCode) {
@@ -449,6 +487,19 @@ wss.on("connection", (ws: WebSocket, _req: http.IncomingMessage, ipHash: string)
         code: "NOT_INITIALIZED",
         message: "Send hello before other commands.",
       });
+      return;
+    }
+
+    if (msg.type === "update-network") {
+      const added = attachPublicIpv4Key(session, msg.publicIpv4);
+      if (added) {
+        sendJson(ws, {
+          type: "peers-sync",
+          roomCode: session.roomCode,
+          peers: getVisiblePeers(session),
+        });
+        notifyPeersOfJoin(session, "all");
+      }
       return;
     }
 

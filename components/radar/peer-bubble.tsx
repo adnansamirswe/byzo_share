@@ -9,6 +9,7 @@ import {
   MessageSquareText,
   Zap,
   Globe,
+  Wifi,
   Check,
   AlertCircle,
 } from "lucide-react";
@@ -23,6 +24,9 @@ interface PeerBubbleProps {
   connectionPath: ConnectionPath;
   activeTransfer?: TransferSession;
   isDragOver: boolean;
+  selectionMode: boolean;
+  isSelected: boolean;
+  onToggleSelect: (peerId: string) => void;
   onSelectFiles: (peer: PeerInfo) => void;
   onDropFiles: (peer: PeerInfo, files: File[]) => void;
   onOpenText: (peer: PeerInfo) => void;
@@ -40,6 +44,9 @@ export function PeerBubble({
   connectionPath,
   activeTransfer,
   isDragOver,
+  selectionMode,
+  isSelected,
+  onToggleSelect,
   onSelectFiles,
   onDropFiles,
   onOpenText,
@@ -131,13 +138,21 @@ export function PeerBubble({
       className="group relative flex flex-col items-center select-none"
     >
       <motion.div animate={idleFloat} className="relative flex flex-col items-center">
-        {/* Drop-target glow ring */}
-        {isDragOver && (
+        {/* Drop-target or active transfer glow ring */}
+        {(isDragOver || isTransferring || isPending) && (
           <motion.span
             initial={{ opacity: 0, scale: 0.9 }}
-            animate={{ opacity: 1, scale: 1.25 }}
+            animate={{
+              opacity: isDragOver ? 1 : [0.35, 0.7, 0.35],
+              scale: isDragOver ? 1.25 : [1.06, 1.18, 1.06],
+            }}
             exit={{ opacity: 0 }}
-            className="pointer-events-none absolute -inset-2 rounded-full border-2 border-accent bg-accent-soft/60 blur-[1px]"
+            transition={
+              isDragOver
+                ? { duration: 0.2 }
+                : { duration: 1.8, repeat: Infinity, ease: "easeInOut" }
+            }
+            className="pointer-events-none absolute -inset-1.5 rounded-full border border-accent/60 bg-accent-soft/45 blur-[1px]"
           />
         )}
 
@@ -194,12 +209,21 @@ export function PeerBubble({
             whileTap={{ scale: 0.97 }}
             onClick={() => {
               triggerHaptic(12);
-              onSelectFiles(peer);
+              if (selectionMode) {
+                onToggleSelect(peer.id);
+              } else {
+                onSelectFiles(peer);
+              }
             }}
-            aria-label={`Send files to ${peer.displayName} (${peer.osName})`}
+            aria-pressed={selectionMode ? isSelected : undefined}
+            aria-label={
+              selectionMode
+                ? `${isSelected ? "Deselect" : "Select"} ${peer.displayName}`
+                : `Send files to ${peer.displayName} (${peer.osName})`
+            }
             className={cn(
               "absolute flex h-[70px] w-[70px] cursor-pointer flex-col items-center justify-center rounded-full border-2 transition-shadow",
-              isDragOver
+              isDragOver || isSelected
                 ? "border-accent shadow-[0_0_28px_var(--accent-glow)]"
                 : "border-surface shadow-[var(--shadow-floating)]",
             )}
@@ -232,21 +256,35 @@ export function PeerBubble({
             )}
           </motion.button>
 
-          {/* Quick send text button */}
-          <motion.button
-            type="button"
-            whileTap={{ scale: 0.95 }}
-            onClick={(e) => {
-              e.stopPropagation();
-              triggerHaptic(10);
-              onOpenText(peer);
-            }}
-            aria-label={`Send text or clipboard to ${peer.displayName}`}
-            title={`Send text to ${peer.displayName}`}
-            className="absolute -bottom-1 -right-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-border-strong bg-surface-elevated text-foreground shadow-md transition-colors hover:border-accent hover:text-accent"
-          >
-            <MessageSquareText className="h-3.5 w-3.5" />
-          </motion.button>
+          {/* Selection checkmark badge or quick send text button */}
+          {selectionMode ? (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute -right-0.5 -top-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 shadow-sm transition-colors",
+                isSelected
+                  ? "border-background bg-accent text-accent-foreground"
+                  : "border-border-strong bg-surface-elevated text-transparent",
+              )}
+            >
+              <Check className="h-3.5 w-3.5 stroke-[3]" />
+            </span>
+          ) : (
+            <motion.button
+              type="button"
+              whileTap={{ scale: 0.95 }}
+              onClick={(e) => {
+                e.stopPropagation();
+                triggerHaptic(10);
+                onOpenText(peer);
+              }}
+              aria-label={`Send text or clipboard to ${peer.displayName}`}
+              title={`Send text to ${peer.displayName}`}
+              className="absolute -bottom-1 -right-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-border-strong bg-surface-elevated text-foreground shadow-md transition-colors hover:border-accent hover:text-accent"
+            >
+              <MessageSquareText className="h-3.5 w-3.5" />
+            </motion.button>
+          )}
         </div>
 
         {/* Peer label card */}
@@ -263,28 +301,46 @@ export function PeerBubble({
                 Room
               </span>
             )}
+            {connectionPath === "local" && (
+              <span
+                title="Direct transfer over your local Wi-Fi / LAN"
+                className="inline-flex items-center gap-0.5 rounded-full bg-accent-soft px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-accent"
+              >
+                <Wifi className="h-2.5 w-2.5" aria-hidden="true" />
+                Local Wi-Fi
+              </span>
+            )}
             {connectionPath === "direct" && (
               <span
-                title="Direct browser-to-browser connection"
+                title="Direct peer-to-peer connection"
                 className="inline-flex items-center gap-0.5 rounded-full bg-accent-soft px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-accent"
               >
                 <Zap className="h-2.5 w-2.5" aria-hidden="true" />
-                Direct
+                Direct P2P
               </span>
             )}
             {connectionPath === "relayed" && (
               <span
-                title="Relayed through TURN server"
+                title="End-to-end encrypted transfer via Internet relay"
                 className="inline-flex items-center gap-0.5 rounded-full bg-relay-soft px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-relay"
               >
                 <Globe className="h-2.5 w-2.5" aria-hidden="true" />
-                Relayed
+                Via Internet
               </span>
             )}
           </div>
           {isDragOver && (
             <span className="mt-1 rounded-full bg-accent px-2 py-0.5 text-[10px] font-semibold text-accent-foreground">
               Drop to send
+            </span>
+          )}
+          {!isDragOver && (isTransferring || isPending) && activeTransfer && (
+            <span className="mt-1 rounded-full border border-accent/35 bg-accent-soft px-2 py-0.5 font-mono text-[10px] font-medium text-accent">
+              {activeTransfer.direction === "incoming"
+                ? "Sending to you"
+                : isPending
+                  ? "Connecting"
+                  : "Receiving"}
             </span>
           )}
         </div>

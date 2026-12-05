@@ -85,6 +85,10 @@ const RelayPayloadSchema = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 
+const PublicIpv4Schema = z
+  .string()
+  .regex(/^(\d{1,3}\.){3}\d{1,3}$/, "Invalid IPv4");
+
 export const ClientMessageSchema = z.discriminatedUnion("type", [
   z
     .object({
@@ -96,6 +100,13 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
       osName: LabelSchema,
       browserName: LabelSchema,
       roomCode: RoomCodeSchema.optional(),
+      publicIpv4: PublicIpv4Schema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("update-network"),
+      publicIpv4: PublicIpv4Schema,
     })
     .strict(),
   z

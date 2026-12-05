@@ -16,17 +16,21 @@ import { Button } from "@/components/ui/button";
 import { triggerHaptic } from "@/lib/utils";
 
 interface TextShareDialogProps {
-  onSendText: (peerId: string, text: string) => Promise<boolean>;
+  onSendText: (peerIds: string[], text: string) => Promise<boolean>;
 }
 
 export function TextShareDialog({ onSendText }: TextShareDialogProps) {
-  const targetPeerId = useShareStore((s) => s.textTargetPeerId);
-  const setTextTargetPeerId = useShareStore((s) => s.setTextTargetPeerId);
+  const targetPeerIds = useShareStore((s) => s.textTargetPeerIds);
+  const setTextTargetPeerIds = useShareStore((s) => s.setTextTargetPeerIds);
   const peers = useShareStore((s) => s.peers);
   const [text, setText] = React.useState("");
   const [sending, setSending] = React.useState(false);
 
-  const targetPeer = peers.find((p) => p.id === targetPeerId) ?? null;
+  const targetPeers = peers.filter((p) => targetPeerIds.includes(p.id));
+  const titleLabel =
+    targetPeers.length === 1 && targetPeers[0]
+      ? targetPeers[0].displayName
+      : `${targetPeers.length} Devices`;
 
   const handlePaste = async () => {
     try {
@@ -44,31 +48,33 @@ export function TextShareDialog({ onSendText }: TextShareDialogProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!targetPeer || !text.trim() || sending) return;
+    if (targetPeers.length === 0 || !text.trim() || sending) return;
     setSending(true);
-    const ok = await onSendText(targetPeer.id, text);
+    const ok = await onSendText(
+      targetPeers.map((p) => p.id),
+      text,
+    );
     setSending(false);
     if (ok) {
       setText("");
-      setTextTargetPeerId(null);
+      setTextTargetPeerIds([]);
       triggerHaptic(16);
     }
   };
 
   return (
     <Dialog
-      open={Boolean(targetPeer)}
+      open={targetPeers.length > 0}
       onOpenChange={(open) => {
-        if (!open) setTextTargetPeerId(null);
+        if (!open) setTextTargetPeerIds([]);
       }}
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>
-            Send Text to {targetPeer?.displayName ?? "Device"}
-          </DialogTitle>
+          <DialogTitle>Send Text to {titleLabel}</DialogTitle>
           <DialogDescription>
-            Sent directly peer-to-peer over an encrypted WebRTC data channel.
+            Sent directly end-to-end encrypted without storing anything on the
+            server.
           </DialogDescription>
         </DialogHeader>
 
@@ -99,7 +105,7 @@ export function TextShareDialog({ onSendText }: TextShareDialogProps) {
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={() => setTextTargetPeerId(null)}
+                onClick={() => setTextTargetPeerIds([])}
               >
                 Cancel
               </Button>

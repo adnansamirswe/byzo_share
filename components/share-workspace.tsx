@@ -45,10 +45,11 @@ function syncRoomQueryParam(roomCode: string | null): void {
 export function ShareWorkspace() {
   const peers = useShareStore((s) => s.peers);
   const activeRoomCode = useShareStore((s) => s.activeRoomCode);
+  const selectedPeerIds = useShareStore((s) => s.selectedPeerIds);
   const draggingOverWindow = useShareStore((s) => s.draggingOverWindow);
   const dragOverPeerId = useShareStore((s) => s.dragOverPeerId);
   const setRoomModalOpen = useShareStore((s) => s.setRoomModalOpen);
-  const setTextTargetPeerId = useShareStore((s) => s.setTextTargetPeerId);
+  const setTextTargetPeerIds = useShareStore((s) => s.setTextTargetPeerIds);
   const setDraggingOverWindow = useShareStore((s) => s.setDraggingOverWindow);
   const setDragOverPeerId = useShareStore((s) => s.setDragOverPeerId);
 
@@ -62,7 +63,7 @@ export function ShareWorkspace() {
     >
   >([]);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
-  const pendingFileTargetRef = React.useRef<PeerInfo | null>(null);
+  const pendingFileTargetIdsRef = React.useRef<string[]>([]);
   const dragCounterRef = React.useRef(0);
 
   // Lazy-loads the WebRTC engine on first signal or user transfer so initial LCP stays fast
@@ -196,6 +197,11 @@ export function ShareWorkspace() {
           st.setPeers(nextPeers);
           syncRoomQueryParam(null);
         },
+        onPeersSync: (roomCode, nextPeers) => {
+          const st = useShareStore.getState();
+          st.setActiveRoomCode(roomCode);
+          st.setPeers(nextPeers);
+        },
         onSignal: (fromPeerId: string, payload: SignalPayload) => {
           if (webrtcRef.current) {
             void webrtcRef.current.handleSignal(fromPeerId, payload);
@@ -230,7 +236,18 @@ export function ShareWorkspace() {
     signalingRef.current = client;
     client.connect();
 
+    // Background STUN probe to bridge dual-stack IPv4/IPv6 routers for nearby discovery
+    let cancelled = false;
+    void import("@/lib/webrtc/network-probe")
+      .then(({ probePublicIpv4 }) => probePublicIpv4())
+      .then((ipv4) => {
+        if (!cancelled && ipv4) {
+          client.updateNetworkIpv4(ipv4);
+        }
+      });
+
     return () => {
+      cancelled = true;
       client.disconnect();
       signalingRef.current = null;
       webrtcRef.current?.destroyAll();
@@ -239,11 +256,11 @@ export function ShareWorkspace() {
     };
   }, [getWebRtcManager]);
 
-  const sendFilesToPeer = React.useCallback(
-    async (peer: PeerInfo, files: File[]) => {
-      if (files.length === 0) return;
+  const sendFilesToPeers = React.useCallback(
+    async (peerIds: string[], files: File[]) => {
+      if (peerIds.length === 0 || files.length === 0) return;
       const mgr = await getWebRtcManager();
-      await mgr.sendFiles(peer.id, files);
+      await mgr.sendFilesToMany(peerIds, files);
     },
     [getWebRtcManager],
   );
@@ -285,11 +302,15 @@ export function ShareWorkspace() {
       const files = Array.from(e.dataTransfer?.files ?? []);
       if (files.length === 0) return;
 
-      const currentPeers = useShareStore.getState().peers;
-      if (currentPeers.length === 1 && currentPeers[0]) {
-        void sendFilesToPeer(currentPeers[0], files);
-      } else if (currentPeers.length > 1) {
-        toast.info("Drop directly onto the target device avatar to send.");
+      const state = useShareStore.getState();
+      const currentPeers = state.peers;
+      if (state.selectedPeerIds.length > 0) {
+        void sendFilesToPeers(state.selectedPeerIds, files);
+      } else if (currentPeers.length > 0) {
+        void sendFilesToPeers(
+          currentPeers.map((p) => p.id),
+          files,
+        );
       } else {
         toast.info("Connect another device first, then drop your files.");
       }
@@ -305,20 +326,28 @@ export function ShareWorkspace() {
       window.removeEventListener("dragleave", onDragLeave);
       window.removeEventListener("drop", onDrop);
     };
-  }, [sendFilesToPeer, setDraggingOverWindow, setDragOverPeerId]);
+  }, [sendFilesToPeers, setDraggingOverWindow, setDragOverPeerId]);
 
-  const handleSelectFilesForPeer = React.useCallback((peer: PeerInfo) => {
-    pendingFileTargetRef.current = peer;
+  const handleSelectFilesForPeers = React.useCallback((peerIds: string[]) => {
+    if (peerIds.length === 0) return;
+    pendingFileTargetIdsRef.current = peerIds;
     fileInputRef.current?.click();
   }, []);
+
+  const handleSelectFilesForPeer = React.useCallback(
+    (peer: PeerInfo) => {
+      handleSelectFilesForPeers([peer.id]);
+    },
+    [handleSelectFilesForPeers],
+  );
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = "";
-    const target = pendingFileTargetRef.current;
-    pendingFileTargetRef.current = null;
-    if (target && files.length > 0) {
-      void sendFilesToPeer(target, files);
+    const targetIds = pendingFileTargetIdsRef.current;
+    pendingFileTargetIdsRef.current = [];
+    if (targetIds.length > 0 && files.length > 0) {
+      void sendFilesToPeers(targetIds, files);
     }
   };
 
@@ -346,9 +375,9 @@ export function ShareWorkspace() {
   );
 
   const handleSendText = React.useCallback(
-    async (peerId: string, text: string): Promise<boolean> => {
+    async (peerIds: string[], text: string): Promise<boolean> => {
       const mgr = await getWebRtcManager();
-      return mgr.sendText(peerId, text);
+      return mgr.sendTextToMany(peerIds, text);
     },
     [getWebRtcManager],
   );
@@ -373,6 +402,7 @@ export function ShareWorkspace() {
       <DragOverlay
         visible={draggingOverWindow}
         peerCount={peers.length}
+        selectedCount={selectedPeerIds.length}
         hoveredPeerName={hoveredPeerName}
       />
 
@@ -425,10 +455,11 @@ export function ShareWorkspace() {
       <div className="relative z-20 mt-2 w-full">
         <RadarStage
           onSelectFilesForPeer={handleSelectFilesForPeer}
+          onSelectFilesForPeers={handleSelectFilesForPeers}
           onDropFilesOnPeer={(peer, files) => {
-            void sendFilesToPeer(peer, files);
+            void sendFilesToPeers([peer.id], files);
           }}
-          onOpenTextForPeer={(peer) => setTextTargetPeerId(peer.id)}
+          onOpenTextForPeers={(peerIds) => setTextTargetPeerIds(peerIds)}
           onIdentityChange={handleIdentityChange}
         />
       </div>

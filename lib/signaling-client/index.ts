@@ -15,6 +15,7 @@ export interface SignalingClientHandlers {
   onPeerLeft: (peerId: string) => void;
   onRoomJoined: (roomCode: string, peers: PeerInfo[]) => void;
   onRoomLeft: (peers: PeerInfo[]) => void;
+  onPeersSync: (roomCode: string | null, peers: PeerInfo[]) => void;
   onSignal: (fromPeerId: string, payload: SignalPayload) => void;
   onRelay: (fromPeerId: string, payload: RelayPayload) => void;
   onError: (code: string, message: string) => void;
@@ -64,6 +65,7 @@ export class SignalingClient {
   private handlers: SignalingClientHandlers;
   private identity: DeviceIdentity;
   private desiredRoomCode: string | null;
+  private publicIpv4: string | null = null;
   private reconnectAttempts = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -111,6 +113,15 @@ export class SignalingClient {
       type: "update-profile",
       displayName: identity.displayName,
       avatarColor: identity.avatarColor,
+    });
+  }
+
+  updateNetworkIpv4(publicIpv4: string): void {
+    if (!publicIpv4 || this.publicIpv4 === publicIpv4) return;
+    this.publicIpv4 = publicIpv4;
+    this.send({
+      type: "update-network",
+      publicIpv4,
     });
   }
 
@@ -187,6 +198,7 @@ export class SignalingClient {
         osName: this.identity.osName,
         browserName: this.identity.browserName,
         ...(this.desiredRoomCode ? { roomCode: this.desiredRoomCode } : {}),
+        ...(this.publicIpv4 ? { publicIpv4: this.publicIpv4 } : {}),
       });
 
       this.pingTimer = setInterval(() => {
@@ -213,7 +225,7 @@ export class SignalingClient {
           break;
         case "peers-sync":
           this.desiredRoomCode = parsed.roomCode;
-          this.handlers.onRoomLeft(parsed.peers);
+          this.handlers.onPeersSync(parsed.roomCode, parsed.peers);
           break;
         case "peer-joined":
           this.handlers.onPeerJoined(parsed.peer);

@@ -10,9 +10,11 @@ import {
   X,
   Zap,
   Globe,
+  Wifi,
   ArrowUpRight,
   ArrowDownLeft,
   AlertTriangle,
+  Check,
 } from "lucide-react";
 import { useShareStore, type TransferSession } from "@/store/use-share-store";
 import { AnimatedNumber } from "@/components/transfers/animated-number";
@@ -105,13 +107,30 @@ function TransferCard({
               <AlertTriangle className="h-4 w-4" aria-hidden="true" />
             </div>
           ) : (
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent">
+            <motion.div
+              animate={
+                !prefersReducedMotion && transfer.status === "transferring"
+                  ? {
+                      y:
+                        transfer.direction === "outgoing"
+                          ? [0, -2.5, 0]
+                          : [0, 2.5, 0],
+                    }
+                  : undefined
+              }
+              transition={{
+                duration: 1.2,
+                repeat: Infinity,
+                ease: "easeInOut",
+              }}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"
+            >
               {transfer.direction === "outgoing" ? (
                 <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
               ) : (
                 <ArrowDownLeft className="h-4 w-4" aria-hidden="true" />
               )}
-            </div>
+            </motion.div>
           )}
 
           <div className="min-w-0">
@@ -120,16 +139,22 @@ function TransferCard({
                 {transfer.direction === "outgoing" ? "To" : "From"}{" "}
                 {transfer.peerName}
               </h3>
+              {transfer.connectionPath === "local" && (
+                <Badge variant="accent" className="px-1.5 py-0 text-[10px]">
+                  <Wifi className="h-2.5 w-2.5" aria-hidden="true" />
+                  Local Wi-Fi
+                </Badge>
+              )}
               {transfer.connectionPath === "direct" && (
                 <Badge variant="accent" className="px-1.5 py-0 text-[10px]">
                   <Zap className="h-2.5 w-2.5" aria-hidden="true" />
-                  Direct
+                  Direct P2P
                 </Badge>
               )}
               {transfer.connectionPath === "relayed" && (
                 <Badge variant="relay" className="px-1.5 py-0 text-[10px]">
                   <Globe className="h-2.5 w-2.5" aria-hidden="true" />
-                  Relayed
+                  Via Internet
                 </Badge>
               )}
             </div>
@@ -192,10 +217,10 @@ function TransferCard({
         transfer.status === "connecting" ||
         isCompleted) && (
         <div className="mt-3 space-y-1.5">
-          <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+          <div className="relative h-2 w-full overflow-hidden rounded-full bg-muted">
             <motion.div
               className={cn(
-                "h-full rounded-full",
+                "relative h-full overflow-hidden rounded-full",
                 transfer.status === "connecting"
                   ? "bg-accent/55"
                   : "bg-accent",
@@ -205,8 +230,15 @@ function TransferCard({
                 width:
                   transfer.status === "connecting" ? "14%" : `${percent}%`,
               }}
-              transition={{ duration: 0.2, ease: "easeOut" }}
-            />
+              transition={{ type: "spring", stiffness: 160, damping: 24 }}
+            >
+              {!isCompleted && (
+                <span
+                  aria-hidden="true"
+                  className="animate-progress-shimmer absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/45 to-transparent"
+                />
+              )}
+            </motion.div>
           </div>
 
           <div className="tabular-telemetry flex items-center justify-between text-[11px] text-muted-foreground">
@@ -235,44 +267,79 @@ function TransferCard({
         </div>
       )}
 
-      {/* Staggered file cards with image thumbnails */}
+      {/* Staggered file cards with image thumbnails & live per-file status */}
       <ul className="mt-3 space-y-1.5">
-        {transfer.files.slice(0, 4).map((file, idx) => (
-          <motion.li
-            key={file.id}
-            initial={{ opacity: 0, x: -8 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ delay: idx * 0.045, duration: 0.2 }}
-            className="flex items-center gap-2.5 rounded-[var(--radius-sm)] border border-border/70 bg-background/50 px-2.5 py-1.5"
-          >
-            {file.thumbnailUrl ? (
-              <Image
-                src={file.thumbnailUrl}
-                alt={`Preview of ${file.name}`}
-                width={32}
-                height={32}
-                unoptimized
-                className="h-8 w-8 shrink-0 rounded object-cover border border-border"
-              />
-            ) : (
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground">
-                {file.mimeType.startsWith("image/") ? (
-                  <ImageIcon className="h-4 w-4" aria-hidden="true" />
-                ) : (
-                  <FileText className="h-4 w-4" aria-hidden="true" />
-                )}
-              </span>
-            )}
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-medium text-foreground">
-                {file.name}
-              </p>
-              <p className="tabular-telemetry text-[10px] text-muted-foreground">
-                {formatBytes(file.size)}
-              </p>
-            </div>
-          </motion.li>
-        ))}
+        {transfer.files.slice(0, 4).map((file, idx) => {
+          const fileDone =
+            isCompleted ||
+            (transfer.status === "transferring" &&
+              idx < transfer.currentFileIndex);
+          const fileCurrent =
+            transfer.status === "transferring" &&
+            idx === transfer.currentFileIndex;
+
+          return (
+            <motion.li
+              key={file.id}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{
+                delay: idx * 0.045,
+                duration: 0.22,
+                ease: [0.22, 1, 0.36, 1],
+              }}
+              className={cn(
+                "flex items-center gap-2.5 rounded-[var(--radius-sm)] border px-2.5 py-1.5 transition-colors",
+                fileCurrent
+                  ? "border-accent/40 bg-accent-soft/35"
+                  : "border-border/70 bg-background/50",
+              )}
+            >
+              {file.thumbnailUrl ? (
+                <Image
+                  src={file.thumbnailUrl}
+                  alt={`Preview of ${file.name}`}
+                  width={32}
+                  height={32}
+                  unoptimized
+                  className="h-8 w-8 shrink-0 rounded object-cover border border-border"
+                />
+              ) : (
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground">
+                  {file.mimeType.startsWith("image/") ? (
+                    <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <FileText className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </span>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-xs font-medium text-foreground">
+                  {file.name}
+                </p>
+                <p className="tabular-telemetry text-[10px] text-muted-foreground">
+                  {formatBytes(file.size)}
+                </p>
+              </div>
+              {fileDone && (
+                <motion.span
+                  initial={{ scale: 0.5, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"
+                  aria-label="File transferred"
+                >
+                  <Check className="h-3 w-3 stroke-[2.75]" />
+                </motion.span>
+              )}
+              {fileCurrent && (
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 shrink-0 rounded-full bg-accent animate-pulse motion-reduce:animate-none"
+                />
+              )}
+            </motion.li>
+          );
+        })}
         {transfer.files.length > 4 && (
           <li className="px-2 text-[11px] text-muted-foreground">
             +{transfer.files.length - 4} more files

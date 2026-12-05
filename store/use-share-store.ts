@@ -5,7 +5,7 @@ import type {
   SignalingConnectionState,
 } from "@/lib/signaling-client/types";
 
-export type ConnectionPath = "unknown" | "direct" | "relayed";
+export type ConnectionPath = "unknown" | "local" | "direct" | "relayed";
 
 export interface TransferFileItem {
   id: string;
@@ -55,10 +55,12 @@ interface ShareState {
   peers: PeerInfo[];
   peerPaths: Record<string, ConnectionPath>;
   activeRoomCode: string | null;
+  selectedPeerIds: string[];
+  selectionMode: boolean;
   transfers: TransferSession[];
   receivedTexts: ReceivedTextItem[];
   roomModalOpen: boolean;
-  textTargetPeerId: string | null;
+  textTargetPeerIds: string[];
   draggingOverWindow: boolean;
   dragOverPeerId: string | null;
 
@@ -71,6 +73,11 @@ interface ShareState {
   setPeerPath: (peerId: string, path: ConnectionPath) => void;
   setActiveRoomCode: (code: string | null) => void;
 
+  setSelectionMode: (enabled: boolean) => void;
+  togglePeerSelected: (peerId: string) => void;
+  selectAllPeers: () => void;
+  clearSelectedPeers: () => void;
+
   upsertTransfer: (transfer: TransferSession) => void;
   updateTransfer: (id: string, patch: Partial<TransferSession>) => void;
   dismissTransfer: (id: string) => void;
@@ -79,7 +86,7 @@ interface ShareState {
   dismissReceivedText: (id: string) => void;
 
   setRoomModalOpen: (open: boolean) => void;
-  setTextTargetPeerId: (peerId: string | null) => void;
+  setTextTargetPeerIds: (peerIds: string[]) => void;
   setDraggingOverWindow: (dragging: boolean) => void;
   setDragOverPeerId: (peerId: string | null) => void;
 }
@@ -91,17 +98,28 @@ export const useShareStore = create<ShareState>((set) => ({
   peers: [],
   peerPaths: {},
   activeRoomCode: null,
+  selectedPeerIds: [],
+  selectionMode: false,
   transfers: [],
   receivedTexts: [],
   roomModalOpen: false,
-  textTargetPeerId: null,
+  textTargetPeerIds: [],
   draggingOverWindow: false,
   dragOverPeerId: null,
 
   setSelf: (self) => set({ self }),
   setPeerId: (peerId) => set({ peerId }),
   setConnectionState: (connectionState) => set({ connectionState }),
-  setPeers: (peers) => set({ peers }),
+  setPeers: (peers) =>
+    set((state) => {
+      const liveIds = new Set(peers.map((p) => p.id));
+      const nextSelected = state.selectedPeerIds.filter((id) => liveIds.has(id));
+      return {
+        peers,
+        selectedPeerIds: nextSelected,
+        selectionMode: peers.length < 2 ? false : state.selectionMode,
+      };
+    }),
   upsertPeer: (peer) =>
     set((state) => {
       const idx = state.peers.findIndex((p) => p.id === peer.id);
@@ -116,9 +134,12 @@ export const useShareStore = create<ShareState>((set) => ({
     set((state) => {
       const nextPaths = { ...state.peerPaths };
       delete nextPaths[peerId];
+      const nextPeers = state.peers.filter((p) => p.id !== peerId);
       return {
-        peers: state.peers.filter((p) => p.id !== peerId),
+        peers: nextPeers,
         peerPaths: nextPaths,
+        selectedPeerIds: state.selectedPeerIds.filter((id) => id !== peerId),
+        selectionMode: nextPeers.length < 2 ? false : state.selectionMode,
       };
     }),
   setPeerPath: (peerId, path) =>
@@ -126,6 +147,26 @@ export const useShareStore = create<ShareState>((set) => ({
       peerPaths: { ...state.peerPaths, [peerId]: path },
     })),
   setActiveRoomCode: (activeRoomCode) => set({ activeRoomCode }),
+
+  setSelectionMode: (enabled) =>
+    set((state) => ({
+      selectionMode: enabled,
+      selectedPeerIds: enabled ? state.selectedPeerIds : [],
+    })),
+  togglePeerSelected: (peerId) =>
+    set((state) => {
+      const exists = state.selectedPeerIds.includes(peerId);
+      return {
+        selectedPeerIds: exists
+          ? state.selectedPeerIds.filter((id) => id !== peerId)
+          : [...state.selectedPeerIds, peerId],
+      };
+    }),
+  selectAllPeers: () =>
+    set((state) => ({
+      selectedPeerIds: state.peers.map((p) => p.id),
+    })),
+  clearSelectedPeers: () => set({ selectedPeerIds: [] }),
 
   upsertTransfer: (transfer) =>
     set((state) => {
@@ -158,7 +199,7 @@ export const useShareStore = create<ShareState>((set) => ({
     })),
 
   setRoomModalOpen: (roomModalOpen) => set({ roomModalOpen }),
-  setTextTargetPeerId: (textTargetPeerId) => set({ textTargetPeerId }),
+  setTextTargetPeerIds: (textTargetPeerIds) => set({ textTargetPeerIds }),
   setDraggingOverWindow: (draggingOverWindow) => set({ draggingOverWindow }),
   setDragOverPeerId: (dragOverPeerId) => set({ dragOverPeerId }),
 }));

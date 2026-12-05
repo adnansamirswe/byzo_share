@@ -272,11 +272,25 @@ export class WebRtcManager {
 
   async sendFiles(peerId: string, files: File[]): Promise<string | null> {
     if (files.length === 0) return null;
-
-    const transferId = makeId();
     const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    const fileItems = await this.prepareFileItems(files);
+    return this.sendFilesPrepared(peerId, files, fileItems, totalBytes);
+  }
 
-    const fileItems: TransferFileItem[] = await Promise.all(
+  async sendFilesToMany(peerIds: string[], files: File[]): Promise<void> {
+    const uniqueIds = Array.from(new Set(peerIds));
+    if (uniqueIds.length === 0 || files.length === 0) return;
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+    const fileItems = await this.prepareFileItems(files);
+    await Promise.all(
+      uniqueIds.map((peerId) =>
+        this.sendFilesPrepared(peerId, files, fileItems, totalBytes),
+      ),
+    );
+  }
+
+  private async prepareFileItems(files: File[]): Promise<TransferFileItem[]> {
+    return Promise.all(
       files.map(async (file) => ({
         id: makeId(),
         name: file.name,
@@ -285,6 +299,15 @@ export class WebRtcManager {
         thumbnailUrl: await generateImageThumbnail(file),
       })),
     );
+  }
+
+  private async sendFilesPrepared(
+    peerId: string,
+    files: File[],
+    fileItems: TransferFileItem[],
+    totalBytes: number,
+  ): Promise<string | null> {
+    const transferId = makeId();
 
     const peerName = this.callbacks.getPeerName(peerId);
     const job: OutgoingTransferJob = {
@@ -406,25 +429,47 @@ export class WebRtcManager {
     }
   }
 
-  async sendText(peerId: string, text: string): Promise<boolean> {
+  async sendTextToMany(peerIds: string[], text: string): Promise<boolean> {
     const trimmed = text.trim();
-    if (!trimmed) return false;
-    try {
-      const transport = await this.ensureTransport(peerId);
-      await this.sendControlViaTransport(peerId, transport, {
-        type: "text-message",
-        id: makeId(),
-        text: trimmed.slice(0, 64_000),
-      });
-      this.callbacks.onToast(
-        "success",
-        `Sent text to ${this.callbacks.getPeerName(peerId)}`,
-      );
-      return true;
-    } catch {
+    const uniqueIds = Array.from(new Set(peerIds));
+    if (!trimmed || uniqueIds.length === 0) return false;
+
+    const results = await Promise.all(
+      uniqueIds.map(async (peerId) => {
+        try {
+          const transport = await this.ensureTransport(peerId);
+          await this.sendControlViaTransport(peerId, transport, {
+            type: "text-message",
+            id: makeId(),
+            text: trimmed.slice(0, 64_000),
+          });
+          return true;
+        } catch {
+          return false;
+        }
+      }),
+    );
+
+    const succeeded = results.filter(Boolean).length;
+    if (succeeded === 0) {
       this.callbacks.onToast("error", "Could not connect to send text.");
       return false;
     }
+
+    if (uniqueIds.length === 1 && uniqueIds[0]) {
+      this.callbacks.onToast(
+        "success",
+        `Sent text to ${this.callbacks.getPeerName(uniqueIds[0])}`,
+      );
+    } else if (succeeded === uniqueIds.length) {
+      this.callbacks.onToast("success", `Sent text to ${succeeded} devices`);
+    } else {
+      this.callbacks.onToast(
+        "info",
+        `Sent text to ${succeeded} of ${uniqueIds.length} devices`,
+      );
+    }
+    return true;
   }
 
   removePeer(peerId: string): void {

@@ -95,6 +95,12 @@ export async function inspectConnectionPath(
     ) {
       return "relayed";
     }
+    if (
+      local?.candidateType === "host" &&
+      remote?.candidateType === "host"
+    ) {
+      return "local";
+    }
     if (local?.candidateType || remote?.candidateType) {
       return "direct";
     }

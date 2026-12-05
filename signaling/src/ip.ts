@@ -79,10 +79,32 @@ export function normalizeIp(raw: string | undefined): string {
   return `ipv4:${ip}`;
 }
 
+export function isPublicIpv4(ip: string): boolean {
+  const octets = ip.split(".").map((n) => Number.parseInt(n, 10));
+  if (
+    octets.length !== 4 ||
+    octets.some((n) => Number.isNaN(n) || n < 0 || n > 255)
+  ) {
+    return false;
+  }
+  const [a, b] = octets;
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b !== undefined && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  if (a !== undefined && a >= 224) return false;
+  return true;
+}
+
 export function extractClientIp(req: IncomingMessage): string {
   const cfIp = req.headers["cf-connecting-ip"];
   if (typeof cfIp === "string" && cfIp.trim().length > 0) {
     return normalizeIp(cfIp);
+  }
+
+  const trueClientIp = req.headers["true-client-ip"];
+  if (typeof trueClientIp === "string" && trueClientIp.trim().length > 0) {
+    return normalizeIp(trueClientIp);
   }
 
   const forwarded = req.headers["x-forwarded-for"];

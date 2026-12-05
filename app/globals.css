@@ -134,6 +134,15 @@ body {
   }
 }
 
+@keyframes progress-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
 .animate-sonar-sweep {
   animation: sonar-sweep 7.5s linear infinite;
   will-change: transform;
@@ -153,6 +162,11 @@ body {
   animation: dash-march 1.1s linear infinite;
 }
 
+.animate-progress-shimmer {
+  animation: progress-shimmer 1.55s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
 /* Visible keyboard focus ring everywhere */
 :focus-visible {
   outline: 2px solid var(--ring-focus);
@@ -163,7 +177,8 @@ body {
   .animate-sonar-sweep,
   .animate-sonar-ping,
   .animate-sonar-ping-delayed,
-  .animate-dash-march {
+  .animate-dash-march,
+  .animate-progress-shimmer {
     animation: none !important;
   }
 
